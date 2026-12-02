@@ -33,12 +33,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { CourseComparison, type ComparisonSlots } from "../components/course-comparison";
+import { CourseSemesterPlan, DepartmentCoursePlan } from "../components/course-roadmap";
 import { TranscriptDialog } from "../components/transcript-dialog";
 import { buildCourseMapBranches, buildCourseMapContinuations, getCourseRequirementNotes, type CourseMapBranch, type CourseMapContinuation } from "../lib/course-map";
 import type { CourseRecommendation } from "../lib/course-recommendations";
 import { normalizeNccuCourseCode } from "../lib/nccu-course-code.mjs";
 import type { NccuOffering } from "../lib/nccu-offerings";
-import { mascotIconPath, type NccuStudyProfile } from "../lib/nccu-study-profile";
+import { mascotIconPath, normalizeNccuDepartment, type NccuStudyProfile } from "../lib/nccu-study-profile";
 import { filterTeacherReviewsByYear, getReviewAcademicYears, unknownReviewAcademicYear } from "../lib/review-academic-years";
 import type { ReviewDetails, TeacherReviewGroup } from "../lib/student-reviews";
 import { initialTheme, readStoredTheme, type Theme } from "../lib/theme";
@@ -607,6 +608,11 @@ export default function Home() {
             openDetails={setCourseDetailsOpen} chooseTarget={() => setView("discover")} openTranscript={openTranscriptFlow}
             activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
             changeComparison={(slot, course) => setComparison((current) => slot === 0 ? [course, current[1]] : [current[0], course])} />
+          <CourseSemesterPlan target={selected} catalog={catalogCourses} completedRows={transcriptCourses}
+            show={mapBranches.some(({ relation }) => relation === "official")} openDetails={setCourseDetailsOpen} />
+          <DepartmentCoursePlan key={`department-${account?.id ?? "guest"}`} catalog={catalogCourses} completedRows={transcriptCourses}
+            homeDepartment={normalizeNccuDepartment(activeTranscript?.homeDepartment ?? "")}
+            admissionYear={activeTranscript?.admissionYear} openDetails={setCourseDetailsOpen} />
           <RecommendationMap key={account?.id ?? "guest"} selected={selected} setSelected={setSelected} compare={compare}
             catalog={catalogCourses} branches={mapBranches} mapName={mapName} setMapName={setMapName}
             openSignIn={() => setAuthPurpose("map")} restoreComparison={setComparison} />

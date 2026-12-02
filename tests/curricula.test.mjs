@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { curricula, curriculumId, resolveCurriculum } from "../lib/curricula.ts";
+import { curricula, curriculumId, groupCurriculumRequirements, resolveCurriculum } from "../lib/curricula.ts";
 
 test("same-year requirements stay separate by department and use the published course codes", () => {
   const cs = curricula.find(({ year, department }) => year === 115 && department === "資訊工程學系");
@@ -14,6 +14,18 @@ test("same-year requirements stay separate by department and use the published c
   const requiredCode = (curriculum) => resolveCurriculum(curriculum, catalog).find(({ title }) => title === "線性代數").course?.code;
   assert.equal(requiredCode(cs), "CS 2334");
   assert.equal(requiredCode(ee), "EECS2050");
+});
+
+test("orders recommendations by the published level of detail and preserves courses missing from the catalog", () => {
+  const statistics = curricula.find(({ school, department, year }) => school === "NCCU" && department === "統計學系" && year === 115);
+  const catalog = [
+    { school: "NCCU", level: "大學部", code: "703017001", title: "機率論" },
+    { school: "NCCU", level: "大學部", code: "304025001", title: "機率論" },
+  ];
+  const groups = groupCurriculumRequirements(statistics, catalog);
+  assert.deepEqual(groups.map(({ year, semester }) => [year, semester]), [[1, undefined], [1, 1], [1, 2], [2, undefined], [3, undefined]]);
+  assert.equal(groups[3].entries.find(({ title }) => title === "機率論").course.code, "304025001");
+  assert.equal(groups[3].entries.find(({ title }) => title === "數理統計學（一）").course, undefined);
 });
 
 test("keeps new department records scoped to verified cohorts and course families", () => {

@@ -23,6 +23,13 @@ type Requirements = { groups: Prerequisite[][]; review: string[]; audience?: str
 const statusRank: Record<CourseStatus, number> = { "no-record": 0, recorded: 1, passed: 2 };
 const unfinishedGrade = /^(?:W(?:退選|停修|撤選|WITHDRAWN)?|WITHDRAWN|WITHDRAWAL|退選|撤選|停修|棄修|已退選|I|IP|INCOMPLETE|INPROGRESS|PENDING|修課中|修習中|修讀中|選修中|在修|未修畢|未完成|成績未定|尚未登錄|未登錄|未評分|未送出|未公布|待補|待定|待登錄|NA)$/u;
 
+// NCCU's Korean minor uses separate sections for this sequence.
+// https://korean.nccu.edu.tw/PageDoc/Detail?fid=5184&id=2161
+const nccuKoreanMinorPrerequisites = new Map([
+  ["010123", new Map([["初級韓國語", "010122"]])],
+  ["010923", new Map([["初級韓國語", "010122"], ["中級韓國語", "010123"]])],
+]);
+
 const nccuDataStructuresCourses = new Set(["nccu-306013001", "nccu-703008001"]);
 const nccuDataStructuresExtensions = [
   { id: "nccu-701788001", reason: "延伸資料結構中的演算法效率分析，練習拆解問題、選擇合適的資料結構並實作解法。" },
@@ -97,7 +104,15 @@ function parseNthuPrerequisites(text: string): Requirements {
 
 function courseRequirements(course: MapCourse): Requirements {
   const text = course.prerequisites?.trim() ?? "";
-  if (course.school === "NTHU") return parseNthuPrerequisites(text);
+  if (course.school === "NTHU") {
+    const [prerequisite = "", ...restrictions] = text.split("｜");
+    const parsed = parseNthuPrerequisites(prerequisite);
+    if (/^(?:限|僅限|只限|不接受|不開放|須|需)/u.test(prerequisite)) restrictions.unshift(prerequisite);
+    return { ...parsed, review: [
+      ...parsed.review,
+      ...restrictions.map((rule) => rule.trim()).filter(Boolean).map((rule) => `選課限制・${rule}`),
+    ] };
+  }
   const groups = parsePrerequisites(text);
   return { groups, review: !groups.length && text && text !== "無先修設定" ? ["先修條件格式有待人工確認"] : [] };
 }
@@ -163,13 +178,23 @@ function indexTranscript<T extends MapCourse>(catalog: readonly T[], completed: 
   return { resolved, unresolved };
 }
 
+export function getCourseTranscriptStatuses(catalog: readonly MapCourse[], completed: readonly TranscriptRow[]) {
+  return indexTranscript(catalog, completed).resolved;
+}
+
 function departmentPrefix(course: MapCourse) {
   return course.school === "NCCU" ? /^([1-9]\d{2})\d{6}$/u.exec(codeKey(course.code))?.[1]
     : /^([a-z]+)\d+$/u.exec(codeKey(course.code))?.[1];
 }
 
-function resolvePrerequisite<T extends MapCourse>(target: T, candidates: T[]) {
-  const eligible = candidates.filter((course) => course.id !== target.id && codeKey(course.code) !== codeKey(target.code));
+function resolvePrerequisite<T extends MapCourse>(target: T, titleKey: string, candidates: T[]) {
+  const targetCode = codeKey(target.code);
+  const eligible = candidates.filter((course) => course.id !== target.id && codeKey(course.code) !== targetCode);
+  const minorSubject = target.school === "NCCU" ? nccuKoreanMinorPrerequisites.get(subjectCode(targetCode))?.get(titleKey) : undefined;
+  if (minorSubject) {
+    const matches = eligible.filter(({ code }) => subjectCode(codeKey(code)) === minorSubject);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
   const prefix = departmentPrefix(target);
   const sameDepartment = prefix ? eligible.filter((course) => departmentPrefix(course) === prefix) : [];
   const preferred = sameDepartment.length ? sameDepartment : eligible;
@@ -190,7 +215,7 @@ function officialBranches<T extends MapCourse>(target: T, catalog: readonly T[],
     for (const requirement of alternatives) {
       const key = courseKey(requirement.title);
       const candidates = byTitle.get(key) ?? [];
-      const linked = resolvePrerequisite(target, candidates);
+      const linked = resolvePrerequisite(target, key, candidates);
       if (linked && !courses.some((course) => course.id === linked.id)) courses.push(linked);
       const known = linked ? transcript.resolved.get(linked.id) : undefined;
       const hasRecord = Boolean(known || (target.school === "NCCU" && transcript.unresolved.has(key)) || candidates.some((course) => transcript.resolved.has(course.id)));
@@ -256,7 +281,7 @@ export function buildCourseMapContinuations<T extends MapCourse>(selected: T, ca
     if (course.id === selected.id || codeKey(course.code) === codeKey(selected.code)) continue;
     const { groups } = courseRequirements(course);
     const matching = groups.filter((group) => group.some(({ title }) => courseKey(title) === selectedTitle));
-    if (!matching.length || resolvePrerequisite(course, sameTitle)?.id !== selected.id) continue;
+    if (!matching.length || resolvePrerequisite(course, selectedTitle, sameTitle)?.id !== selected.id) continue;
 
     official.push({
       course, relation: "official",
@@ -300,7 +325,8 @@ export function buildSemesterPlan<T extends MapCourse>(
       const choices: T[] = [];
       for (const requirement of alternatives) {
         if (requirement.duration !== "單學期") continue;
-        const linked = resolvePrerequisite(course, bySchoolAndTitle.get(`${course.school}:${courseKey(requirement.title)}`) ?? []);
+        const titleKey = courseKey(requirement.title);
+        const linked = resolvePrerequisite(course, titleKey, bySchoolAndTitle.get(`${course.school}:${titleKey}`) ?? []);
         if (!linked) continue;
         if (satisfiesRequirement(requirement, transcript.get(linked.id))) return { label, choices: [], satisfied: true, alternative };
         choices.push(linked);

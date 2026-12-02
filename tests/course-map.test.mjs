@@ -61,6 +61,23 @@ test("uses reviewed syllabus extensions for NCCU data structures and prefers an 
   assert.deepEqual(buildCourseMapContinuations(broadTopic, [base, algorithms, databases]), []);
 });
 
+test("resolves the Korean minor sequence separately from same-title major courses", () => {
+  const beginner = course("010122001", "初級韓國語");
+  const intermediate = course("010123001", "中級韓國語", { prerequisites: "[初級韓國語(單學期)(修習且及格)]" });
+  const advanced = course("010923001", "高級韓國語", { prerequisites: "[中級韓國語(單學期)(修習且及格)]" });
+  const majorBeginner = course("507026001", beginner.title);
+  const majorIntermediate = course("507027001", intermediate.title, { prerequisites: intermediate.prerequisites });
+  const majorAdvanced = course("507028001", advanced.title, { prerequisites: advanced.prerequisites });
+  const catalog = [majorBeginner, majorIntermediate, majorAdvanced, beginner, intermediate, advanced];
+
+  assert.deepEqual(buildCourseMapBranches(intermediate, catalog, [], sharedDomains)[0].courses, [beginner]);
+  assert.deepEqual(buildCourseMapBranches(intermediate, [majorBeginner], [], sharedDomains)[0].courses, []);
+  assert.deepEqual(buildCourseMapContinuations(intermediate, catalog).map(({ course }) => course), [advanced]);
+  assert.deepEqual(buildCourseMapContinuations(majorIntermediate, catalog).map(({ course }) => course), [majorAdvanced]);
+  assert.deepEqual(buildSemesterPlan([advanced], catalog, []).semesters.flatMap(([, items]) => items.map(({ course }) => course)),
+    [beginner, intermediate, advanced]);
+});
+
 test("parses NCCU's insurance contract law requirements as AND groups with alternatives", () => {
   const target = course("308041001", "保險契約法", {
     prerequisites: "[ 保險學(單學期)(修習且及格)] 及 [ 民法(單學期)(修習且及格) 或 民法概要(單學期)(修習且及格)] 及 [ 人壽保險(單學期)(修習且及格)]",
@@ -207,7 +224,10 @@ test("parses NTHU's joined course labels and keeps exclusions outside the prereq
   const branches = buildCourseMapBranches(target, catalog, [], sharedDomains);
   assert.deepEqual(branches.map(({ requirement }) => requirement), ["電子學一 或 電子學", "邏輯設計", "電路學"]);
   assert.match(branches[0].conditions, /成績需 C- 以上/);
-  assert.deepEqual(getCourseRequirementNotes(target), ["擋修適用對象・大學部", "未修過條件（一定要有）・舊版實驗"]);
+  assert.deepEqual(getCourseRequirementNotes(target), ["擋修適用對象・大學部", "未修過條件（一定要有）・舊版實驗", "選課限制・限電機系"]);
+  const restricted = nthu("EE3231", "專題研究", "限大學部");
+  assert.deepEqual(getCourseRequirementNotes(restricted), ["選課限制・限大學部"]);
+  assert.deepEqual(buildCourseMapBranches(restricted, catalog, [], sharedDomains).filter(({ relation }) => relation === "official"), []);
 });
 
 test("a semester plan follows multiple prerequisite levels and skips a completed prerequisite", () => {

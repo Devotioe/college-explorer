@@ -1,5 +1,5 @@
-type Requirement = { title: string; code?: string; alternativeCode?: string; codePrefix?: string; semester?: number };
-type Curriculum = {
+type Requirement = { title: string; code?: string; alternativeCode?: string; codePrefix?: string; semester?: number; recommendedYear?: number };
+export type Curriculum = {
   school: "NCCU" | "NTHU";
   department: string;
   year: number;
@@ -28,18 +28,18 @@ const nthuRequired: Requirement[] = [
 ];
 
 const nccuRequired: Requirement[] = [
-  { title: "微積分" },
-  { title: "計算機程式設計（一）", code: "703049" },
-  { title: "物件導向程式設計" },
-  { title: "線性代數" },
-  { title: "機率論", code: "703017" },
-  { title: "離散數學", code: "703007" },
-  { title: "資料結構", code: "703008" },
-  { title: "演算法" },
-  { title: "程式能力檢定", code: "703056" },
-  { title: "數位系統導論／實習" },
-  { title: "作業系統", code: "703016" },
-  { title: "計算機結構與組織", code: "703019" },
+  { title: "微積分", recommendedYear: 1 },
+  { title: "計算機程式設計（一）", code: "703049", recommendedYear: 1 },
+  { title: "物件導向程式設計", recommendedYear: 1 },
+  { title: "線性代數", recommendedYear: 1 },
+  { title: "機率論", code: "703017", recommendedYear: 2 },
+  { title: "離散數學", code: "703007", recommendedYear: 2 },
+  { title: "資料結構", code: "703008", recommendedYear: 2 },
+  { title: "演算法", recommendedYear: 2 },
+  { title: "程式能力檢定", code: "703056", recommendedYear: 2 },
+  { title: "數位系統導論／實習", recommendedYear: 2 },
+  { title: "作業系統", code: "703016", recommendedYear: 3 },
+  { title: "計算機結構與組織", code: "703019", recommendedYear: 3 },
 ];
 
 const nthuEeRequired: Requirement[] = [
@@ -161,6 +161,21 @@ const nccuRisk: Requirement[] = [
   { title: "社會保險", codePrefix: "308", semester: 6 }, { title: "退休金制度管理與理財規劃", code: "308020", semester: 7 },
 ];
 
+const nccuStatistics115: Requirement[] = [
+  { title: "統計學（一）", code: "000359", semester: 1 },
+  { title: "統計學（二）", code: "000360", semester: 2 },
+  { title: "微積分甲", code: "000713", recommendedYear: 1 },
+  { title: "線性代數", code: "304004", recommendedYear: 1 },
+  { title: "經濟學", code: "000219", recommendedYear: 1 },
+  { title: "初級會計學（一）", code: "000314", recommendedYear: 2 },
+  { title: "機率論", code: "304025", recommendedYear: 2 },
+  { title: "迴歸分析（一）", codePrefix: "304", recommendedYear: 2 },
+  { title: "程式設計與統計軟體", code: "304030", recommendedYear: 2 },
+  { title: "數理統計學（一）", codePrefix: "304", recommendedYear: 2 },
+  { title: "數理統計學（二）", code: "304029", recommendedYear: 3 },
+  { title: "企業倫理與社會責任", code: "000361", recommendedYear: 3 },
+];
+
 export const curricula: readonly Curriculum[] = [
   { school: "NTHU", department: "資訊工程學系", year: 115, source: "https://registra.site.nthu.edu.tw/var/file/211/1211/img/76/659336866.pdf", required: nthuRequired, notes: nthuCsNotes },
   { school: "NTHU", department: "資訊工程學系", year: 114, source: "https://registra.site.nthu.edu.tw/var/file/211/1211/img/76/846651128.pdf", required: nthuRequired, notes: nthuCsNotes },
@@ -179,6 +194,12 @@ export const curricula: readonly Curriculum[] = [
     required: nthuMath, notes: ["地圖列出兩組共同的指定科目。擇一條件及數學組、應用數學組的分組必修請對照校方科目表。"] },
   { school: "NCCU", department: "資訊管理學系", year: 113, source: "https://mis2.nccu.edu.tw/zh_tw/News/學士班必修課選課須知-80247354",
     required: nccuMis, notes: ["管理學可在大一至大四修習。資訊系統專案設計從大三上標示起修，須連續修三學期。群修及認列班別請對照系方公告。"] },
+  { school: "NCCU", department: "統計學系", year: 115, source: "https://stat.nccu.edu.tw/uploads/asset/data/6a718c486c08dbb8153b152a/統計學系學士班專業必修科目一覽表.pdf",
+    required: nccuStatistics115, notes: [
+      "微積分甲、線性代數及經濟學依系表安排於兩學期。",
+      "系表列有微積分、機率論到數理統計學的修習順序，並說明擋修與例外。",
+      "統計專業群修四選三，商院共同群修八選一，請查閱系表。",
+    ] },
   ...[115, 114, 113].map((year): Curriculum => ({
     school: "NCCU", department: "政治學系", year, source: "https://politics.nccu.edu.tw/PageDoc/Detail?fid=5161&id=28787",
     required: nccuPolitics, notes: ["全學年科目標示起修學期。比較政府與政治須先修政治學，政治學方法論須先修統計學。群修條件請對照校方科目表。"],
@@ -196,6 +217,8 @@ export const curricula: readonly Curriculum[] = [
     }), notes: ["全學年科目標示起修學期。必修的開課院系、群修及抵免條件請對照系方規定。"],
   })),
 ];
+
+export const nccuDepartmentMapsUrl = "https://cis.nccu.edu.tw/coursemap/Students/ProCourseMap.aspx";
 
 export function nccuRequirementTableUrl(year?: string | null) {
   const academicYear = year && /^\d{2,3}$/u.test(year) ? year : "115";
@@ -225,4 +248,16 @@ export function resolveCurriculum<T extends { school: string; code: string; titl
     const backup = backupCode ? courses.filter((course) => key(course.code) === backupCode) : [];
     return { ...requirement, course: candidates.length === 1 ? candidates[0] : backup.length === 1 ? backup[0] : undefined };
   });
+}
+
+export function groupCurriculumRequirements<T extends { school: string; code: string; title: string; level?: string }>(curriculum: Curriculum, catalog: readonly T[]) {
+  const groups = new Map<number, { semester?: number; year?: number; entries: ReturnType<typeof resolveCurriculum<T>> }>();
+  for (const item of resolveCurriculum(curriculum, catalog)) {
+    const year = item.semester ? Math.ceil(item.semester / 2) : item.recommendedYear;
+    const order = year ? (year - 1) * 3 + (item.semester ? (item.semester - 1) % 2 + 1 : 0) : Infinity;
+    const group = groups.get(order) ?? { semester: item.semester, year, entries: [] };
+    group.entries.push(item);
+    groups.set(order, group);
+  }
+  return [...groups.entries()].sort(([left], [right]) => left - right).map(([, group]) => group);
 }
