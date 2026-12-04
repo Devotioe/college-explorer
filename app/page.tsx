@@ -4,6 +4,8 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   Compass,
   GraduationCap,
@@ -294,7 +296,8 @@ function apiCourseToCourse(item: ApiCourse): Course {
 const schoolLabel: Record<School, string> = { NTHU: "清大", NCCU: "政大" };
 const sharedTopicExplanation = "兩門課的課程標籤若能歸到同一個學習領域，就列為共同主題。例如「程式設計」和「資料結構」都歸入「程式與軟體」。";
 const favoritesKey = "course-compass-favorites";
-type SearchResponse = { query: string; total: number; results: CourseRecommendation[] };
+const quickSearchExamples = ["我想學做手機 APP", "零基礎學資料分析", "永續與環境治理"];
+type SearchResponse = { query: string; total: number; results: CourseRecommendation[]; courses: ApiCourse[]; pagination: { page: number; pageSize: number; total: number; pages: number } };
 
 function SchoolBadge({ school }: { school: School }) {
   return <span className={`school-badge ${school === "NTHU" ? "school-nthu" : "school-nccu"}`}>{schoolLabel[school]}</span>;
@@ -311,14 +314,19 @@ function FavoriteButton({ course, saved, disabled, toggle }: { course: Course; s
 export default function Home() {
   const [view, setView] = useState<"discover" | "map" | "favorites">("discover");
   const [query, setQuery] = useState("");
-  const [submittedQuery, setSubmittedQuery] = useState("");
   const [searchAttempt, setSearchAttempt] = useState(0);
-  const [searchResult, setSearchResult] = useState<{ key: string; data?: SearchResponse; error?: string }>();
   const [school, setSchool] = useState<"ALL" | School>("ALL");
   const [level, setLevel] = useState<"ALL" | Course["level"]>("ALL");
   const [language, setLanguage] = useState<"ALL" | Course["language"]>("ALL");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<12 | 24 | 48>(24);
+  const [columns, setColumns] = useState<1 | 2 | 3>(2);
+  const [bootstrapReady, setBootstrapReady] = useState(false);
+  const [discoverPage, setDiscoverPage] = useState<{ courses: Course[]; total: number; pages: number; loading: boolean; error?: string }>({
+    courses: [], total: 0, pages: 0, loading: true,
+  });
   const [catalogCourses, setCatalogCourses] = useState<Course[]>([]);
-  const [catalogStatus, setCatalogStatus] = useState("正在連接 D1 課程資料庫…");
+  const [catalogStatus, setCatalogStatus] = useState("正在載入課程…");
   const [selected, setSelected] = useState<Course>(featuredMapCourses[0]);
   const [comparison, setComparison] = useState<ComparisonSlots<Course>>([null, null]);
   const compare: ComparisonSlots<Course> = [comparison[0]?.id === selected.id ? null : comparison[0],
@@ -392,28 +400,129 @@ export default function Home() {
 
   useEffect(() => {
     let cancelled = false;
-    const loadCatalog = async () => {
+    const ensureBootstrap = async () => {
       try {
         const statusResponse = await fetch("/api/courses/bootstrap");
         if (!statusResponse.ok) throw new Error("無法讀取匯入狀態");
         let status = await statusResponse.json() as { imported: number; total: number; done: boolean };
         let cursor = status.imported;
         while (!status.done && !cancelled) {
-          setCatalogStatus(`正在匯入 D1：${Math.min(cursor, status.total)} / ${status.total} 門`);
+          setCatalogStatus(`正在初始化課程資料：${Math.min(cursor, status.total)} / ${status.total} 門`);
           const response = await fetch("/api/courses/bootstrap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cursor }) });
-          if (!response.ok) throw new Error("課程匯入失敗");
+          if (!response.ok) throw new Error("課程初始化失敗");
           const next = await response.json() as { cursor: number; total: number; done: boolean };
           cursor = next.cursor;
           status = { imported: cursor, total: next.total, done: next.done };
         }
-        if (cancelled) return;
+        if (!cancelled) {
+          setBootstrapReady(true);
+          setCatalogStatus("");
+        }
+      } catch (error) {
+        if (!cancelled) {
+          const message = error instanceof Error ? error.message : "課程資料載入失敗";
+          setCatalogStatus(message);
+          setDiscoverPage((current) => ({ ...current, loading: false, error: message }));
+        }
+      }
+    };
+    void ensureBootstrap();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!bootstrapReady) return;
+    const trimmed = query.trim();
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setDiscoverPage((current) => ({ ...current, loading: true, error: undefined }));
+      try {
+        let courses: Course[] = [];
+        let total = 0;
+        let pages = 0;
+        if (trimmed) {
+          const response = await fetch("/api/semantic-search", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              query: trimmed,
+              school: school === "ALL" ? undefined : school,
+              level: level === "ALL" ? undefined : level,
+              language: language === "ALL" ? undefined : language,
+              page,
+              pageSize,
+            }),
+            signal: controller.signal,
+          });
+          if (response.ok) {
+            const data = await response.json() as SearchResponse;
+            courses = data.courses.map(apiCourseToCourse);
+            total = data.pagination.total;
+            pages = data.pagination.pages;
+          } else {
+            throw new Error("fallback");
+          }
+        } else {
+          const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
+          if (school !== "ALL") params.set("school", school);
+          if (level !== "ALL") params.set("level", level);
+          if (language !== "ALL") params.set("language", language);
+          const response = await fetch(`/api/courses?${params.toString()}`, { signal: controller.signal });
+          if (!response.ok) throw new Error("無法讀取課程");
+          const data = await response.json() as { courses: ApiCourse[]; pagination: { page: number; pages: number; total: number } };
+          courses = data.courses.map(apiCourseToCourse);
+          total = data.pagination.total;
+          pages = data.pagination.pages;
+        }
+        if (controller.signal.aborted) return;
+        setDiscoverPage({ courses, total, pages, loading: false });
+        if (courses.length > 0) {
+          setSelected((current) => (current === featuredMapCourses[0] ? courses[0] : current));
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (trimmed) {
+          try {
+            const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), q: trimmed });
+            if (school !== "ALL") params.set("school", school);
+            if (level !== "ALL") params.set("level", level);
+            if (language !== "ALL") params.set("language", language);
+            const fallback = await fetch(`/api/courses?${params.toString()}`, { signal: controller.signal });
+            if (fallback.ok) {
+              const data = await fallback.json() as { courses: ApiCourse[]; pagination: { page: number; pages: number; total: number } };
+              if (!controller.signal.aborted) {
+                setDiscoverPage({
+                  courses: data.courses.map(apiCourseToCourse),
+                  total: data.pagination.total,
+                  pages: data.pagination.pages,
+                  loading: false,
+                });
+              }
+              return;
+            }
+          } catch {
+            if (controller.signal.aborted) return;
+          }
+        }
+        setDiscoverPage((current) => ({ ...current, loading: false, error: error instanceof Error && error.message !== "fallback" ? error.message : "課程資料載入失敗" }));
+      }
+    }, trimmed && searchAttempt === 0 ? 250 : trimmed ? 180 : 0);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [bootstrapReady, page, pageSize, query, school, level, language, searchAttempt]);
+
+  useEffect(() => {
+    if (!bootstrapReady || catalogCourses.length > 0 || view === "discover") return;
+    let cancelled = false;
+    const loadFullCatalog = async () => {
+      try {
+        setCatalogStatus("正在載入完整課程目錄…");
         const first = await fetch("/api/courses?page=1&pageSize=500");
         if (!first.ok) throw new Error("無法讀取課程");
         const firstData = await first.json() as { courses: ApiCourse[]; pagination: { pages: number; total: number } };
         const pages = [firstData.courses];
-        for (let page = 2; page <= firstData.pagination.pages; page += 1) {
-          setCatalogStatus(`正在載入課程：${Math.min((page - 1) * 500, firstData.pagination.total)} / ${firstData.pagination.total}`);
-          const response = await fetch(`/api/courses?page=${page}&pageSize=500`);
+        for (let currentPage = 2; currentPage <= firstData.pagination.pages; currentPage += 1) {
+          if (cancelled) return;
+          const response = await fetch(`/api/courses?page=${currentPage}&pageSize=500`);
           if (!response.ok) throw new Error("課程分頁載入失敗");
           const data = await response.json() as { courses: ApiCourse[] };
           pages.push(data.courses);
@@ -422,14 +531,14 @@ export default function Home() {
         const loaded = pages.flat().map(apiCourseToCourse);
         setCatalogCourses(loaded);
         setSelected((current) => loaded.find((course) => course.id === current.id) ?? loaded[0] ?? current);
-        setCatalogStatus(`D1 已載入 ${loaded.length.toLocaleString("zh-TW")} 門課程`);
+        setCatalogStatus("");
       } catch (error) {
         if (!cancelled) setCatalogStatus(error instanceof Error ? error.message : "課程資料載入失敗");
       }
     };
-    void loadCatalog();
+    void loadFullCatalog();
     return () => { cancelled = true; };
-  }, []);
+  }, [bootstrapReady, catalogCourses.length, view]);
 
   const toggleTheme = () => {
     const nextTheme = theme === "light" ? "dark" : "light";
@@ -438,58 +547,25 @@ export default function Home() {
     document.documentElement.dataset.theme = nextTheme;
   };
 
-  const searchKey = JSON.stringify([submittedQuery, school, level, language, searchAttempt]);
-  const currentSearch = searchResult?.key === searchKey ? searchResult : undefined;
-  const searchPending = Boolean(submittedQuery && !currentSearch);
-
-  useEffect(() => {
-    if (!submittedQuery) return;
-    const abort = new AbortController();
-    void fetch("/api/semantic-search", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ query: submittedQuery, school, level, language }),
-      signal: abort.signal,
-    }).then(async (response) => {
-      if (!response.ok) throw new Error();
-      return await response.json() as SearchResponse;
-    }).then((data) => {
-      if (!abort.signal.aborted) setSearchResult({ key: searchKey, data });
-    }).catch(() => {
-      if (!abort.signal.aborted) setSearchResult({ key: searchKey, error: "語意推薦暫時無法取得，目前顯示文字搜尋結果。" });
-    });
-    return () => abort.abort();
-  }, [searchKey, submittedQuery, school, level, language]);
-
   const courseById = useMemo(() => new Map(catalogCourses.map((course) => [course.id, course])), [catalogCourses]);
-  const filtered = useMemo(() => {
-    if (currentSearch?.data) return currentSearch.data.results.flatMap(({ id }) => {
-      const course = courseById.get(id);
-      return course ? [course] : [];
-    });
-    const q = query.trim().normalize("NFKC").toLowerCase();
-    const code = normalizeNccuCourseCode(q);
-    return catalogCourses.filter((course) => {
-      const literal = [course.title, course.titleEn, course.code, course.unit, ...course.tags].join(" ").toLowerCase();
-      const semantic = (course.semanticTerms ?? []).join(" ").toLowerCase();
-      const matchesOfferingCode = code && course.school === "NCCU"
-        && (course.code === code || course.offeringCodes?.includes(code));
-      const matchesQuery = !q || literal.includes(q) || semantic.includes(q) || matchesOfferingCode;
-      return matchesQuery && (school === "ALL" || course.school === school) && (level === "ALL" || course.level === level) && (language === "ALL" || course.language === language);
-    }).sort((a, b) => b.fit - a.fit || a.title.localeCompare(b.title, "zh-Hant"));
-  }, [catalogCourses, courseById, currentSearch, query, school, level, language]);
-
   const favoriteCourses = saved.flatMap((id) => {
     const course = courseById.get(id);
     return course ? [course] : [];
   });
-  const visibleCourses = view === "favorites" ? favoriteCourses : filtered.slice(0, 120);
-  const resultCount = currentSearch?.data?.total ?? filtered.length;
+  const resultCount = discoverPage.total;
+  const totalPages = Math.max(1, discoverPage.pages);
+  const currentPage = Math.min(page, totalPages);
+  const visibleCourses = view === "favorites" ? favoriteCourses : discoverPage.courses;
   const toggleFavorite = (id: string) => setStoredFavorites((items) => items?.includes(id) ? items.filter((item) => item !== id) : [...(items ?? []), id]);
   const submitSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setSubmittedQuery(query.trim());
+    setPage(1);
     setSearchAttempt((attempt) => attempt + 1);
+  };
+  const changePage = (nextPage: number) => {
+    const clamped = Math.min(totalPages, Math.max(1, nextPage));
+    setPage(clamped);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const mapBranches = useMemo(
@@ -511,7 +587,7 @@ export default function Home() {
     else setAuthPurpose("transcript");
   };
 
-  const resetFilters = () => { setSchool("ALL"); setLevel("ALL"); setLanguage("ALL"); setQuery(""); setSubmittedQuery(""); };
+  const resetFilters = () => { setSchool("ALL"); setLevel("ALL"); setLanguage("ALL"); setQuery(""); setPage(1); };
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     setAccount(null);
@@ -557,10 +633,22 @@ export default function Home() {
             <p className="max-w-2xl text-sm leading-7 text-white/70 sm:text-base">登入後上傳政大成績單，確認辨識出的課程與成績，再依你的學習軌跡探索下一門課。</p>
             <form onSubmit={submitSearch} className="hero-search mt-5 flex max-w-3xl items-center gap-2 rounded-2xl p-2 shadow-[0_24px_60px_rgba(0,0,0,.22)]">
               <Search className="ml-2 shrink-0 text-[#6d7773]" size={20} />
-              <input aria-label="搜尋課程" className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm outline-none sm:text-base" placeholder="例如：我想學做手機 APP" maxLength={200} value={query} onChange={(event) => { setQuery(event.target.value); setSubmittedQuery(""); }} />
-              <button type="submit" disabled={!query.trim() || searchPending} className="semantic-search-button shrink-0 rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-55">{searchPending ? "搜尋中…" : "語意搜尋"}</button>
+              <input aria-label="搜尋課程" className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm outline-none sm:text-base" placeholder="輸入課名、課號、教師或想學的主題（例如：我想學做手機 APP）" maxLength={200} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
+              {query && <button type="button" aria-label="清除搜尋" onClick={() => { setQuery(""); setPage(1); }} className="rounded-lg p-1.5 text-[#6d7773] hover:text-foreground"><X size={16} /></button>}
+              <button type="submit" disabled={!query.trim() || discoverPage.loading} className="semantic-search-button shrink-0 rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-55">{discoverPage.loading && query.trim() ? "搜尋中…" : "搜尋"}</button>
             </form>
-            <p className="mt-3 flex items-center gap-2 text-xs text-white/60"><Sparkles size={13} />不必輸入完整課名，例如 APP 也能找到「程式設計一」。</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+              {quickSearchExamples.map((example) => (
+                <button
+                  key={example}
+                  type="button"
+                  onClick={() => { setQuery(example); setPage(1); setSearchAttempt((attempt) => attempt + 1); }}
+                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-white/85 transition hover:bg-white/20"
+                >
+                  {example}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="hero-orbit hidden lg:block" aria-hidden="true"><span className="orbit-ring orbit-one" /><span className="orbit-ring orbit-two" /><span className="orbit-dot dot-one" /><span className="orbit-dot dot-two" /><span className="orbit-dot dot-three" /><span className="orbit-center"><Sparkles size={24} /></span></div>
         </section> : null}
@@ -572,23 +660,58 @@ export default function Home() {
             {view === "discover" && <aside className={`${filtersOpen ? "block" : "hidden"} xl:block`}>
               <div className="sticky top-24 rounded-3xl border border-black/8 bg-white/80 p-5 shadow-sm">
                 <div className="mb-5 flex items-center justify-between"><h2 className="flex items-center gap-2 text-sm font-bold"><SlidersHorizontal size={17} />篩選條件</h2><button className="text-xs font-semibold text-[#d65f43]" onClick={resetFilters}>清除</button></div>
-                <FilterGroup label="學校"><FilterButton active={school === "ALL"} onClick={() => setSchool("ALL")}>全部</FilterButton><FilterButton active={school === "NTHU"} onClick={() => setSchool("NTHU")}>清大</FilterButton><FilterButton active={school === "NCCU"} onClick={() => setSchool("NCCU")}>政大</FilterButton></FilterGroup>
-                <FilterGroup label="課程層級"><FilterButton active={level === "ALL"} onClick={() => setLevel("ALL")}>全部</FilterButton><FilterButton active={level === "大學部"} onClick={() => setLevel("大學部")}>大學部</FilterButton><FilterButton active={level === "研究所"} onClick={() => setLevel("研究所")}>研究所</FilterButton></FilterGroup>
-                <FilterGroup label="授課語言"><FilterButton active={language === "ALL"} onClick={() => setLanguage("ALL")}>全部</FilterButton><FilterButton active={language === "中文"} onClick={() => setLanguage("中文")}>中文</FilterButton><FilterButton active={language === "英文"} onClick={() => setLanguage("英文")}>英文</FilterButton></FilterGroup>
+                <FilterGroup label="學校"><FilterButton active={school === "ALL"} onClick={() => { setSchool("ALL"); setPage(1); }}>全部</FilterButton><FilterButton active={school === "NTHU"} onClick={() => { setSchool("NTHU"); setPage(1); }}>清大</FilterButton><FilterButton active={school === "NCCU"} onClick={() => { setSchool("NCCU"); setPage(1); }}>政大</FilterButton></FilterGroup>
+                <FilterGroup label="課程層級"><FilterButton active={level === "ALL"} onClick={() => { setLevel("ALL"); setPage(1); }}>全部</FilterButton><FilterButton active={level === "大學部"} onClick={() => { setLevel("大學部"); setPage(1); }}>大學部</FilterButton><FilterButton active={level === "研究所"} onClick={() => { setLevel("研究所"); setPage(1); }}>研究所</FilterButton></FilterGroup>
+                <FilterGroup label="授課語言"><FilterButton active={language === "ALL"} onClick={() => { setLanguage("ALL"); setPage(1); }}>全部</FilterButton><FilterButton active={language === "中文"} onClick={() => { setLanguage("中文"); setPage(1); }}>中文</FilterButton><FilterButton active={language === "英文"} onClick={() => { setLanguage("英文"); setPage(1); }}>英文</FilterButton></FilterGroup>
               </div>
             </aside>}
 
             <div>
               <div className="mb-4 flex items-end justify-between gap-3">
-                <h1 className="text-2xl font-bold tracking-tight">{view === "favorites" ? "我的收藏" : submittedQuery ? "課程推薦" : "探索課程"}</h1>
+                <h1 className="text-2xl font-bold tracking-tight">{view === "favorites" ? "我的收藏" : query.trim() ? "搜尋結果" : "探索課程"}</h1>
                 {view === "discover" && <button className="flex items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-bold xl:hidden" onClick={() => setFiltersOpen((open) => !open)}><SlidersHorizontal size={15} /> 篩選</button>}
               </div>
               {view === "discover" ? <>
-                <div className="mb-4 flex flex-wrap gap-2"><span className="filter-summary"><University size={13} />{school === "ALL" ? "兩校" : schoolLabel[school]}</span><span className="filter-summary"><GraduationCap size={13} />{level === "ALL" ? "所有層級" : level}</span><span className="filter-summary"><Languages size={13} />{language === "ALL" ? "所有語言" : language}</span><span className="ml-auto self-center text-xs text-[#6d7773]" role="status">{catalogStatus}{searchPending ? "・正在檢索課程簡介與大綱" : `・符合 ${resultCount.toLocaleString("zh-TW")} 門`}</span></div>
-                {currentSearch?.error && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="status">{currentSearch.error}</p>}
+                <div className="mb-4 flex flex-wrap items-center gap-2">
+                  <span className="filter-summary"><University size={13} />{school === "ALL" ? "兩校" : schoolLabel[school]}</span>
+                  <span className="filter-summary"><GraduationCap size={13} />{level === "ALL" ? "所有層級" : level}</span>
+                  <span className="filter-summary"><Languages size={13} />{language === "ALL" ? "所有語言" : language}</span>
+                  <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-[#6d7773]">
+                    <span role="status">
+                      {catalogStatus || (discoverPage.loading ? (query.trim() ? "搜尋中…" : "載入中…") : `符合 ${resultCount.toLocaleString("zh-TW")} 門`)}
+                    </span>
+                    <label className="inline-flex items-center gap-1.5">
+                      <span>每頁</span>
+                      <select
+                        aria-label="單頁呈現數量"
+                        value={pageSize}
+                        onChange={(event) => { setPageSize(Number(event.target.value) as 12 | 24 | 48); setPage(1); }}
+                        className="rounded-lg border border-black/10 bg-white/80 px-2 py-1 text-xs font-medium text-foreground outline-none dark:border-white/15 dark:bg-white/10"
+                      >
+                        <option value={12}>12 門</option>
+                        <option value={24}>24 門</option>
+                        <option value={48}>48 門</option>
+                      </select>
+                    </label>
+                    <div className="hidden items-center gap-1 rounded-lg border border-black/10 bg-white/80 p-0.5 lg:inline-flex dark:border-white/15 dark:bg-white/10" role="group" aria-label="每列顯示欄數">
+                      {([1, 2, 3] as const).map((count) => (
+                        <button
+                          key={count}
+                          type="button"
+                          onClick={() => setColumns(count)}
+                          aria-pressed={columns === count}
+                          className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${columns === count ? "bg-foreground text-background" : "text-[#6d7773] hover:text-foreground"}`}
+                        >
+                          {count} 欄
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+                {discoverPage.error && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="status">{discoverPage.error}</p>}
               </> : <p className="mb-4 text-sm text-[#6d7773]">{saved.length} 門課程・收藏儲存在此瀏覽器。</p>}
               {favoriteStorageError && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="status">此瀏覽器目前無法儲存收藏。</p>}
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className={`grid gap-4 ${columns === 1 ? "grid-cols-1" : columns === 3 ? "lg:grid-cols-2 xl:grid-cols-3" : "lg:grid-cols-2"}`}>
                 {visibleCourses.map((course) => (
                   <article key={course.id} className={`course-card group ${selected.id === course.id ? "course-card-selected" : ""}`} onClick={() => openCourse(course)}>
                     <div className="flex items-start justify-between gap-3"><div className="flex items-center gap-2"><SchoolBadge school={course.school} /><span className="text-[11px] font-bold tracking-wide text-[#7d8783]">{course.code}</span></div><FavoriteButton course={course} saved={saved.includes(course.id)} disabled={!storedFavorites} toggle={toggleFavorite} /></div>
@@ -598,8 +721,10 @@ export default function Home() {
                   </article>
                 ))}
               </div>
-              {view === "discover" && visibleCourses.length > 0 && resultCount > visibleCourses.length && <p className="mt-4 text-center text-sm text-[#7b7480]">目前顯示前 {visibleCourses.length} 門，可用篩選條件縮小結果。</p>}
-              {view === "discover" && !searchPending && filtered.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Search className="mx-auto text-[#9aa29f]" /><h3 className="mt-3 font-bold">{catalogCourses.length ? "沒有符合條件的課程" : catalogStatus}</h3>{catalogCourses.length > 0 && <><p className="mt-1 text-sm text-[#75807c]">試著清除部分篩選條件或換一個關鍵字。</p><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={resetFilters}>清除全部</button></>}</div>}
+              {view === "discover" && visibleCourses.length > 0 && totalPages > 1 && (
+                <PaginationBar page={currentPage} totalPages={totalPages} onChange={changePage} />
+              )}
+              {view === "discover" && !discoverPage.loading && visibleCourses.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Search className="mx-auto text-[#9aa29f]" /><h3 className="mt-3 font-bold">{bootstrapReady ? "沒有符合條件的課程" : catalogStatus || "正在載入課程…"}</h3>{bootstrapReady && <><p className="mt-1 text-sm text-[#75807c]">試著清除部分篩選條件或換一個關鍵字。</p><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={resetFilters}>清除全部</button></>}</div>}
               {view === "favorites" && visibleCourses.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Heart className="mx-auto text-[#9aa29f]" /><h2 className="mt-3 font-bold">{!storedFavorites ? "正在讀取收藏" : !saved.length ? "還沒有收藏的課程" : catalogCourses.length ? "收藏的課程目前未列在課程目錄中" : catalogStatus}</h2><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={() => setView("discover")}>探索課程</button></div>}
             </div>
           </section>
@@ -1112,5 +1237,61 @@ function RecommendationMap({ selected, setSelected, compare, catalog, branches, 
         {historyOpen && <div className="mt-3 grid gap-2 border-t pt-3 md:grid-cols-2 xl:grid-cols-3">{savedMaps.length ? savedMaps.map((map) => <div key={map.id} className="saved-map-row flex items-center gap-2 rounded-xl border p-3">{editingMapId === map.id ? <><input aria-label="新的地圖名稱" className="map-name-input min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-xs" value={editingName} onChange={(event) => setEditingName(event.target.value)} autoFocus /><button aria-label="保存名稱" className="mini-action" onClick={() => renameMap(map, editingName)}><Check size={13} /></button><button aria-label="取消改名" className="mini-action" onClick={() => setEditingMapId(null)}><X size={13} /></button></> : <><button className="min-w-0 flex-1 text-left" onClick={() => openMap(map)}><span className="block truncate text-xs font-bold">{map.name}</span><span className="mt-1 block text-[10px] text-muted-foreground">{new Date(map.updatedAt).toLocaleString("zh-TW")}</span></button><button aria-label="重新命名" className="mini-action" onClick={() => { setEditingMapId(map.id); setEditingName(map.name); setDeleteConfirmId(null); }}><Pencil size={13} /></button>{deleteConfirmId === map.id ? <button aria-label="確認刪除" className="mini-action danger confirm-delete" onClick={() => deleteMap(map)}>確定</button> : <button aria-label="刪除地圖" className="mini-action danger" onClick={() => { setDeleteConfirmId(map.id); setEditingMapId(null); }}><Trash2 size={13} /></button>}</>}</div>) : <p className="py-3 text-xs text-muted-foreground">尚無紀錄，替目前路徑命名後儲存。</p>}</div>}
       </div>
     </section>
+  );
+}
+
+function PaginationBar({ page, totalPages, onChange }: {
+  page: number; totalPages: number; onChange: (nextPage: number) => void;
+}) {
+  const items: (number | "ellipsis-left" | "ellipsis-right")[] = [];
+  if (totalPages <= 7) {
+    for (let i = 1; i <= totalPages; i += 1) items.push(i);
+  } else {
+    items.push(1);
+    const start = Math.max(2, page - 1);
+    const end = Math.min(totalPages - 1, page + 1);
+    if (start > 2) items.push("ellipsis-left");
+    for (let i = start; i <= end; i += 1) items.push(i);
+    if (end < totalPages - 1) items.push("ellipsis-right");
+    items.push(totalPages);
+  }
+
+  return (
+    <nav className="mt-6 flex flex-wrap items-center justify-center gap-1.5" aria-label="課程分頁">
+      <button
+        type="button"
+        disabled={page <= 1}
+        onClick={() => onChange(page - 1)}
+        className="inline-flex items-center gap-1 rounded-xl border border-black/10 bg-white/80 px-3 py-2 text-xs font-semibold transition hover:bg-white disabled:pointer-events-none disabled:opacity-40 dark:border-white/15 dark:bg-white/10"
+      >
+        <ChevronLeft size={14} />上一頁
+      </button>
+      {items.map((item) => typeof item === "number" ? (
+        <button
+          key={item}
+          type="button"
+          aria-current={item === page ? "page" : undefined}
+          onClick={() => onChange(item)}
+          className={`min-w-9 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+            item === page
+              ? "border-foreground bg-foreground text-background"
+              : "border-black/10 bg-white/80 hover:bg-white dark:border-white/15 dark:bg-white/10"
+          }`}
+        >
+          {item}
+        </button>
+      ) : (
+        <span key={item} className="px-1.5 text-xs text-[#6d7773]" aria-hidden="true">…</span>
+      ))}
+      <button
+        type="button"
+        disabled={page >= totalPages}
+        onClick={() => onChange(page + 1)}
+        className="inline-flex items-center gap-1 rounded-xl border border-black/10 bg-white/80 px-3 py-2 text-xs font-semibold transition hover:bg-white disabled:pointer-events-none disabled:opacity-40 dark:border-white/15 dark:bg-white/10"
+      >
+        下一頁<ChevronRight size={14} />
+      </button>
+      <span className="ml-2 text-xs text-[#6d7773]">第 {page} / {totalPages} 頁</span>
+    </nav>
   );
 }

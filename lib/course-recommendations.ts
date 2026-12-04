@@ -32,9 +32,9 @@ const concepts: readonly Concept[] = [
 
 type SearchCourse = {
   id: string; code: string; titleZh: string; titleEn: string; department: string;
-  topics: string[]; description?: string | null; objectives?: string | null; syllabusUrl?: string | null; school: string; level?: string;
+  topics: string[]; teacher?: string | null; description?: string | null; objectives?: string | null; syllabusUrl?: string | null; school: string; level?: string;
 };
-type Source = "課名" | "課號" | "開課單位" | "課程標籤" | "課程簡介" | "課程目標／大綱";
+type Source = "課名" | "課號" | "授課教師" | "開課單位" | "課程標籤" | "課程簡介" | "課程目標／大綱";
 type SearchField = { source: Source; value: string; normalized: string; weight: number };
 type Evidence = { topic?: string; queryTerm: string; matchedTerm: string; source: Source; excerpt: string; related: boolean };
 export type CourseRecommendation = { id: string; evidence: Evidence[]; syllabusUrl?: string };
@@ -57,6 +57,7 @@ export function indexRecommendationCourses<T extends SearchCourse>(courses: read
   return courses.map((course) => {
     const sources: [Source, string | null | undefined, number][] = [
       ["課名", course.titleZh, 9], ["課名", course.titleEn, 9],
+      ["授課教師", course.teacher, 6],
       ["課程簡介", course.description, 5], ["課程目標／大綱", course.objectives, 4],
       ...course.topics.map((topic): [Source, string, number] => ["課程標籤", topic, 3]),
       ["開課單位", course.department, 2],
