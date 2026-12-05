@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { courseSearchSubject } from "../lib/course-search-query.mjs";
 import { indexRecommendationCourses, recommendCourses } from "../lib/course-recommendations.ts";
 
 function course(id, titleZh, properties = {}) {
@@ -27,6 +28,38 @@ test("an ASCII alias cannot match an unrelated substring and exact section codes
   ]);
   assert.deepEqual(recommendCourses("AI", index).map(({ id }) => id), ["ai"]);
   assert.deepEqual(recommendCourses("703049-011", index, ["ai"]).map(({ id }) => id), ["ai"]);
+  assert.deepEqual(recommendCourses("請幫我找 703049-011", index, ["ai"]).map(({ id }) => id), ["ai"]);
+});
+
+test("searches by teacher name while preserving exact course and section matches", () => {
+  const index = indexRecommendationCourses([
+    course("finance", "財務報表分析", { teacher: "王小明、林小華" }),
+    course("law", "民法概要", { code: "308041001", teacher: "余小玲" }),
+    course("other", "專題研究", { description: "參考王小明的研究。" }),
+  ]);
+
+  const [teacherResult] = recommendCourses("請幫我找王小明", index);
+  assert.equal(teacherResult.id, "finance");
+  assert.ok(teacherResult.evidence.some(({ source }) => source === "授課教師"));
+  assert.equal(recommendCourses("我想修民法概要", index)[0].id, "law");
+  assert.equal(recommendCourses("請幫我找 308041-001", index)[0].id, "law");
+});
+
+test("finds catalog subjects inside free-form Chinese and English queries", () => {
+  const index = indexRecommendationCourses([
+    course("german", "初級德語一", { titleEn: "Beginning German I" }),
+    course("statistics", "統計學（一）", { titleEn: "Statistics (I)" }),
+    course("civil", "民法概要", { titleEn: "Civil Law" }),
+    course("unrelated", "指導研究"),
+  ]);
+  for (const [query, id] of [
+    ["德文一直是我很有興趣的東西", "german"],
+    ["I have been hoping to pick up German", "german"],
+    ["教我一點統計學可不可以", "statistics"],
+    ["我對民法概要特別有興趣", "civil"],
+  ]) {
+    assert.deepEqual(recommendCourses(query, index).map((course) => course.id), [id], query);
+  }
 });
 
 test("common ways to ask about charting data retrieve visualization courses without matching stand-alone words", () => {
@@ -64,12 +97,37 @@ test("plain language and beginner queries rank relevant courses near the top of 
   const seed = JSON.parse(readFileSync(new URL("../data/course-seed.json", import.meta.url), "utf8"));
   const catalog = new Map(seed.records.map(({ course }) => [course.id, course]));
   const index = indexRecommendationCourses([...catalog.values()]);
-  const topCourses = (query) => recommendCourses(query, index).slice(0, 5).map(({ id }) => catalog.get(id));
+  const topCourses = (query, limit = 5) => recommendCourses(query, index).slice(0, limit).map(({ id }) => catalog.get(id));
+
+  for (const course of catalog.values()) {
+    const title = course.titleZh || course.titleEn;
+    for (const verb of ["學", "修", "讀"]) {
+      assert.equal(courseSearchSubject(`我想${verb}${title}`), courseSearchSubject(title), `${verb}、${title}`);
+    }
+  }
+
+  for (const subject of ["德文", "西班牙文", "民法概要", "統計學", "微積分", "會計學", "學習理論", "微積分預備課程"]) {
+    const standalone = topCourses(subject).map(({ id }) => id);
+    assert.ok(standalone.length, subject);
+    for (const query of [`我想學${subject}`, `我想修${subject}`, `有沒有${subject}的課？`]) {
+      assert.deepEqual(topCourses(query).map(({ id }) => id), standalone, query);
+    }
+  }
+  assert.ok(topCourses("我想學德文", 14).some(({ titleZh }) => titleZh === "初級德語一"));
 
   for (const query of ["我想學怎麼讓電腦從範例中自己找規律", "從樣本讓模型學會辨識模式", "learn patterns from data"]) {
     assert.match(topCourses(query)[0].titleZh, /^機器學習(?:概論|導論)?$/u, query);
   }
   assert.match(topCourses("我想把表格資料變成容易閱讀的圖表")[0].titleZh, /(?:資訊|資料|數據)視覺化/u);
+
+  for (const query of ["我想讀財報", "財報", "我想分析一家公司的財務報表"]) {
+    const [top, second, ...alternatives] = topCourses(query, 8);
+    assert.equal(top.titleZh, "財務報表分析", query);
+    assert.equal(second.titleZh, "財務報表分析與評價", query);
+    assert.ok(alternatives.some(({ titleZh }) => titleZh === "初級會計學（一）"), query);
+    assert.ok(alternatives.some(({ titleZh }) => titleZh === "財務報導與實務"), query);
+    assert.ok(alternatives.every(({ titleZh }) => titleZh !== "低碳時代企業永續發展研討"), query);
+  }
 
   const beginner = topCourses("我想跨校修一門人工智慧入門課");
   assert.equal(beginner[0].level, "大學部");

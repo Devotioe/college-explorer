@@ -3,7 +3,7 @@ import test from "node:test";
 import {
   applyTranscriptTitleCorrections, assignTranscriptSemester, confirmedTranscriptRows, editSemesterGrade, groupTranscriptForReview, normalizeTranscriptTerm,
   resolveOcrTranscriptPeriod, resolveTranscriptYearHeader, consolidateTranscriptSummaries, normalizeTranscriptSummaryValue,
-  transcriptCreditCheck, transcriptRowsFromYearLine,
+  transcriptCreditCheck, transcriptReviewFieldErrors, transcriptRowsFromYearLine,
 } from "../lib/transcript-review.ts";
 
 function grade(id, term, gradeRaw, overrides = {}) {
@@ -142,6 +142,19 @@ test("requires a user to assign an uncertain term before saving its grade", () =
   const confirmed = confirmedTranscriptRows([assignTranscriptSemester(row, "2")]).rows[0];
   assert.equal(confirmed.term, "114-2");
   assert.equal(confirmed.gradeRaw, "0");
+});
+
+test("marks each missing transcript field and clears each issue when its value is corrected", () => {
+  const [unknown] = groupTranscriptForReview([grade("unknown-fields", "", "80", { courseName: "", courseCode: "" })]);
+  const presentErrors = (row) => Object.entries(transcriptReviewFieldErrors(row)).filter(([, message]) => message).map(([field]) => field);
+  assert.deepEqual(presentErrors(unknown), ["year", "courseName", "semester"]);
+  const named = { ...unknown, courseName: "資料結構" };
+  assert.deepEqual(presentErrors(named), ["year", "semester"]);
+  const assigned = assignTranscriptSemester(named, "2");
+  assert.deepEqual(presentErrors(assigned), ["year"]);
+  assert.match(confirmedTranscriptRows([assigned]).error, /第 1 列請填寫有效學年度/u);
+  assert.deepEqual(presentErrors({ ...assigned, year: "１１４" }), []);
+  assert.deepEqual(presentErrors({ id: "empty", year: "", courseName: "", semesters: {} }), []);
 });
 
 test("pairs a missing course code with an unambiguous counterpart and leaves that code editable", () => {

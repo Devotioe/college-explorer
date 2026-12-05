@@ -51,7 +51,7 @@ function addToIndex(index: Map<string, IndexCourse[]>, key: string, course: Inde
 }
 
 export function nccuTranscriptCurriculum(department: string, admissionYear: string) {
-  return curricula.find((item) => item.school === "NCCU" && item.department === department && item.year === Number(admissionYear));
+  return curricula.find((item) => item.school === "NCCU" && item.department === department && item.year === Number(admissionYear) && !item.track);
 }
 
 export function resolveNccuTranscriptCourse(row: { courseName: string; courseCode: string; credits: number | null; term: string },

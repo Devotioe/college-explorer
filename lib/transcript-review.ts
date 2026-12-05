@@ -236,20 +236,32 @@ export function assignTranscriptSemester(row: TranscriptReviewRow, semester: Sem
   return { ...editSemesterGrade(row, semester, grade), unassigned: undefined };
 }
 
+export function transcriptReviewFieldErrors(entry: TranscriptReviewRow) {
+  const grades = Object.values(entry.semesters);
+  const hasCourseData = grades.some(({ gradeRaw, credits, courseCode, requiresOcrReview }) =>
+    gradeRaw.trim() || credits !== null || courseCode.trim() || requiresOcrReview);
+  const hasGrade = grades.some(({ gradeRaw }) => gradeRaw.trim()) || Boolean(entry.unassigned?.gradeRaw.trim());
+
+  return {
+    year: hasGrade && !normalizeTranscriptAcademicYear(entry.year) ? "請填寫有效學年度，例如 114。" : undefined,
+    courseName: !entry.courseName.trim() && (entry.unassigned || hasCourseData) ? "請對照原檔填寫科目名稱。" : undefined,
+    semester: entry.unassigned ? "請指定這筆成績的學期。" : undefined,
+  };
+}
+
 export function confirmedTranscriptRows(review: readonly TranscriptReviewRow[]): { rows: TranscriptRow[] } | { error: string } {
   const rows: TranscriptRow[] = [];
   for (const [index, entry] of review.entries()) {
-    const courseName = entry.courseName.trim();
-    const hasCourseData = Object.values(entry.semesters).some(({ gradeRaw, credits, courseCode, requiresOcrReview }) =>
-      gradeRaw.trim() || credits !== null || courseCode.trim() || requiresOcrReview);
-    if (!courseName && (entry.unassigned || hasCourseData)) {
+    const errors = transcriptReviewFieldErrors(entry);
+    if (errors.courseName) {
       return { error: `第 ${index + 1} 列課名待核對，請對照原檔填寫科目名稱，或移除該列。` };
     }
-    if (entry.unassigned) return { error: `第 ${index + 1} 列請先指定成績屬於哪個學期。` };
+    if (errors.semester) return { error: `第 ${index + 1} 列請先指定成績屬於哪個學期。` };
+    if (errors.year) return { error: `第 ${index + 1} 列${errors.year}` };
     const grades = Object.entries(entry.semesters).filter(([, row]) => row.gradeRaw.trim());
     if (!grades.length) continue;
     const year = normalizeTranscriptAcademicYear(entry.year);
-    if (!year || !courseName) return { error: `第 ${index + 1} 列請填寫有效學年度和科目名稱。` };
+    const courseName = entry.courseName.trim();
     for (const [semester, row] of grades) {
       rows.push({ id: row.id, courseCode: row.courseCode, credits: row.credits, confidence: row.confidence,
         candidates: row.candidates, term: `${year}-${semester}`, courseName, gradeRaw: row.gradeRaw.trim() });

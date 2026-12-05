@@ -1,24 +1,20 @@
 import { NextResponse } from "next/server";
 import seed from "../../../data/course-seed.json";
-import { getCoursePrerequisites } from "../../../lib/course-detail-text";
+import { coursePageNumber, withCourseListDetails } from "../../../lib/course-list-item";
 import { indexRecommendationCourses, recommendCourses } from "../../../lib/course-recommendations";
-import { getLatestNccuOfferingTerm, getNccuOfferingCodes, getNccuOfferingCourseIds } from "../../../lib/nccu-offerings";
+import { courseSearchSubject } from "../../../lib/course-search-query.mjs";
+import { getNccuOfferingCourseIds } from "../../../lib/nccu-offerings";
 
 let index: ReturnType<typeof buildIndex> | undefined;
-let seedById: Map<string, (typeof seed.records)[number]> | undefined;
-
-function numberParam(value: unknown, fallback: number, min: number, max: number) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.min(max, Math.max(min, Math.floor(parsed))) : fallback;
-}
 
 function buildIndex() {
-  seedById = new Map(seed.records.map((record) => [record.course.id, record]));
-  return indexRecommendationCourses(seed.records.map(({ course, offerings }) => ({
+  const records = new Map(seed.records.map((record) => [record.course.id, record]));
+  const entries = indexRecommendationCourses(seed.records.map(({ course, offerings }) => ({
     ...course,
-    teacher: offerings[0]?.teacher ?? null,
+    teacher: [...new Set(offerings.map(({ teacher }: { teacher?: string | null }) => teacher).filter(Boolean))].join("・"),
     language: offerings[0]?.language?.includes("英") ? "英文" : "中文",
   })));
+  return { entries, records };
 }
 
 export async function POST(request: Request) {
@@ -28,50 +24,39 @@ export async function POST(request: Request) {
   if (!query || query.length > 200) {
     return NextResponse.json({ error: "請輸入 1 至 200 字的課名、課號或學習需求。" }, { status: 400 });
   }
-  index ??= buildIndex();
+  const { entries, records } = index ??= buildIndex();
   const school = body.school === "NCCU" || body.school === "NTHU" ? body.school : undefined;
   const level = body.level === "大學部" || body.level === "研究所" ? body.level : undefined;
   const language = body.language === "中文" || body.language === "英文" ? body.language : undefined;
-  const page = numberParam(body.page, 1, 1, 10000);
-  const pageSize = numberParam(body.pageSize, 24, 1, 500);
-  const candidates = index.filter(({ course }) => (!school || course.school === school)
+  const candidates = entries.filter(({ course }) => (!school || course.school === school)
     && (!level || course.level === level) && (!language || course.language === language));
-  const results = recommendCourses(query, candidates, getNccuOfferingCourseIds(query));
+  const results = recommendCourses(query, candidates, getNccuOfferingCourseIds(courseSearchSubject(query)));
   const total = results.length;
+  if (body.page == null && body.pageSize == null) {
+    return NextResponse.json({ query, total, results: results.slice(0, 120) });
+  }
+
+  const pageSize = coursePageNumber(body.pageSize, 24, 500);
   const pages = Math.ceil(total / pageSize);
-  const slice = results.slice((page - 1) * pageSize, page * pageSize);
-  const courses = slice.flatMap(({ id }) => {
-    const record = seedById?.get(id);
+  const page = coursePageNumber(body.page, 1, Math.max(1, pages));
+  const pageResults = results.slice((page - 1) * pageSize, page * pageSize);
+  const courses = pageResults.flatMap(({ id }) => {
+    const record = records.get(id);
     if (!record) return [];
-    const { course, offerings } = record;
-    const latest = offerings[0];
-    const offeringCodes = getNccuOfferingCodes(id);
-    return [{
-      id: course.id,
-      school: course.school,
-      code: course.code,
-      titleZh: course.titleZh,
-      titleEn: course.titleEn,
-      department: course.department,
-      credits: course.credits,
-      level: course.level,
+    const { course, offerings: [offering] } = record;
+    return [withCourseListDetails({
+      id, code: course.code, titleZh: course.titleZh, titleEn: course.titleEn,
+      department: course.department, credits: course.credits, level: course.level, prerequisites: course.prerequisites,
+      school: course.school === "NCCU" ? "NCCU" : "NTHU",
       topics: JSON.stringify(course.topics),
-      prerequisites: getCoursePrerequisites(id, course.prerequisites),
       description: course.description?.slice(0, 600) ?? "",
       objectives: course.objectives?.slice(0, 600) ?? "",
-      semester: latest?.semester,
-      teacher: latest?.teacher,
-      language: latest?.language,
-      schedule: latest?.schedule,
-      capacity: latest?.capacity,
-      ...(offeringCodes.length ? { offeringCodes, latestOfferingTerm: getLatestNccuOfferingTerm(id) } : {}),
-    }];
+      semester: offering?.semester,
+      teacher: offering?.teacher,
+      language: offering?.language,
+      schedule: offering?.schedule,
+      capacity: offering?.capacity,
+    })];
   });
-  return NextResponse.json({
-    query,
-    total,
-    results: slice,
-    courses,
-    pagination: { page, pageSize, total, pages },
-  });
+  return NextResponse.json({ query, total, results: pageResults, courses, pagination: { page, pageSize, total, pages } });
 }

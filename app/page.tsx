@@ -3,6 +3,7 @@
 import {
   ArrowRight,
   BookOpen,
+  CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -33,12 +34,17 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CourseComparison, type ComparisonSlots } from "../components/course-comparison";
+import { CoursePlan, CoursePlanPicker } from "../components/course-plan";
 import { CourseSemesterPlan, DepartmentCoursePlan } from "../components/course-roadmap";
 import { TranscriptDialog } from "../components/transcript-dialog";
+import { useCourseCatalogBootstrap, useCourseDiscovery, useFullCourseCatalog, type DiscoveryRequest } from "../hooks/use-course-catalog";
+import type { CourseListItem } from "../lib/course-list-item";
 import { buildCourseMapBranches, buildCourseMapContinuations, getCourseRequirementNotes, type CourseMapBranch, type CourseMapContinuation } from "../lib/course-map";
-import type { CourseRecommendation } from "../lib/course-recommendations";
+import { rankComparisonCourses } from "../lib/course-comparison";
+import { describeMeetings, parsePlanMeetings, planSectionFromOffering, readPlanEntries, type PlanEntry } from "../lib/course-plan";
+import { courseSearchSubject } from "../lib/course-search-query.mjs";
 import { normalizeNccuCourseCode } from "../lib/nccu-course-code.mjs";
 import type { NccuOffering } from "../lib/nccu-offerings";
 import { mascotIconPath, normalizeNccuDepartment, type NccuStudyProfile } from "../lib/nccu-study-profile";
@@ -62,10 +68,10 @@ type Course = {
   time: string;
   teacher: string;
   tags: string[];
-  semanticTerms?: string[];
   summary: string;
   prerequisites?: string;
-  offeringCodes?: string[];
+  continuationSuggestions?: string[][];
+  semester?: string;
   latestOfferingTerm?: string;
   fit: number;
   reasons: { label: string; value: number; note: string }[];
@@ -78,7 +84,6 @@ const featuredMapCourses: Course[] = [
     titleEn: "Introduction to Programming I", unit: "資訊工程學系", credits: 3,
     level: "大學部", language: "中文", time: "二 09:00–12:00", teacher: "原型示範教師",
     tags: ["程式設計", "運算思維", "軟體開發"],
-    semanticTerms: ["app", "application", "mobile", "行動應用", "手機應用", "軟體", "coding", "programming", "開發"],
     summary: "從運算思維、變數、流程控制到函式，建立開發 App 與軟體產品所需的第一層程式基礎。",
     fit: 92,
     reasons: [
@@ -222,7 +227,7 @@ const featuredMapCourses: Course[] = [
     id: "nthu-cs5605", school: "NTHU", code: "CS 5605", title: "AI 倫理、法律與社會", titleEn: "AI Ethics, Law and Society", unit: "資訊工程學系", credits: 2, level: "研究所", language: "中文", time: "五 10:10–12:00", teacher: "跨域師資", tags: ["AI", "科技法律", "倫理", "社會影響"], summary: "從工程、法律與社會觀點討論人工智慧的公平、責任、治理與風險。", fit: 90, reasons: [{ label: "興趣相符", value: 96, note: "直接命中 AI 社會影響" }, { label: "跨域價值", value: 97, note: "整合工程、法律與倫理" }, { label: "研究價值", value: 88, note: "適合進階議題探索" }, { label: "難度適配", value: 80, note: "研究所課程需評估背景" }], source: "附件資料",
   },
   {
-    id: "nthu-klst6206", school: "NTHU", code: "KLST 6206", title: "APP 設計與教育應用", titleEn: "APP Design and Educational Applications", unit: "學習科學與科技研究所", credits: 3, level: "研究所", language: "中文", time: "五 09:00–12:00", teacher: "唐文華", tags: ["APP", "程式設計", "互動設計"], semanticTerms: ["app", "mobile", "application", "行動應用", "應用程式"], summary: "以 APP 原型與互動設計回應教育情境需求，適合已有程式基礎的學生。", fit: 90, reasons: [{ label: "語意意圖", value: 99, note: "直接對應 APP 設計需求" }, { label: "能力銜接", value: 88, note: "建議先具備程式設計基礎" }, { label: "實作價值", value: 95, note: "產出可操作的應用原型" }, { label: "難度適配", value: 80, note: "研究所課程需評估背景" }], source: "附件資料",
+    id: "nthu-klst6206", school: "NTHU", code: "KLST 6206", title: "APP 設計與教育應用", titleEn: "APP Design and Educational Applications", unit: "學習科學與科技研究所", credits: 3, level: "研究所", language: "中文", time: "五 09:00–12:00", teacher: "唐文華", tags: ["APP", "程式設計", "互動設計"], summary: "以 APP 原型與互動設計回應教育情境需求，適合已有程式基礎的學生。", fit: 90, reasons: [{ label: "語意意圖", value: 99, note: "直接對應 APP 設計需求" }, { label: "能力銜接", value: 88, note: "建議先具備程式設計基礎" }, { label: "實作價值", value: 95, note: "產出可操作的應用原型" }, { label: "難度適配", value: 80, note: "研究所課程需評估背景" }], source: "附件資料",
   },
 ];
 
@@ -247,13 +252,7 @@ function sharedDomains(a: Course, b: Course) {
   return courseDomains(a).filter((domain) => bDomains.has(domain));
 }
 
-type ApiCourse = {
-  id: string; school: School; code: string; titleZh: string; titleEn: string; department: string;
-  credits: number; level: Course["level"]; topics: string; teacher?: string; language?: string;
-  schedule?: string; semester?: string; description?: string; objectives?: string; prerequisites?: string; offeringCodes?: string[]; latestOfferingTerm?: string;
-};
-
-function apiCourseToCourse(item: ApiCourse): Course {
+function apiCourseToCourse(item: CourseListItem): Course {
   let tags: string[] = [];
   try { tags = JSON.parse(item.topics); } catch { tags = ["其他領域"]; }
   const preferredTopics = new Set(["資料與 AI", "環境與永續", "政策、法律與治理", "設計與創新"]);
@@ -277,10 +276,10 @@ function apiCourseToCourse(item: ApiCourse): Course {
     time: item.schedule || "時間待確認",
     teacher: item.teacher || "教師待確認",
     tags,
-    semanticTerms: [item.titleEn, item.description ?? "", item.objectives ?? "", ...tags],
     summary: item.description?.trim() || `${item.titleEn || title}，${item.department}於 ${item.semester || "歷年"} 學期開設。`,
     prerequisites: item.prerequisites ?? undefined,
-    offeringCodes: item.offeringCodes,
+    continuationSuggestions: item.continuationSuggestions,
+    semester: item.semester ?? undefined,
     latestOfferingTerm: item.latestOfferingTerm,
     fit,
     reasons: [
@@ -296,8 +295,11 @@ function apiCourseToCourse(item: ApiCourse): Course {
 const schoolLabel: Record<School, string> = { NTHU: "清大", NCCU: "政大" };
 const sharedTopicExplanation = "兩門課的課程標籤若能歸到同一個學習領域，就列為共同主題。例如「程式設計」和「資料結構」都歸入「程式與軟體」。";
 const favoritesKey = "course-compass-favorites";
+const coursePlanKey = "course-compass-plan";
 const quickSearchExamples = ["我想學做手機 APP", "零基礎學資料分析", "永續與環境治理"];
-type SearchResponse = { query: string; total: number; results: CourseRecommendation[]; courses: ApiCourse[]; pagination: { page: number; pageSize: number; total: number; pages: number } };
+const pageSizes = [12, 24, 48] as const;
+const courseColumns = [1, 2, 3] as const;
+const initialDiscovery: DiscoveryRequest = { query: "", school: "ALL", level: "ALL", language: "ALL", page: 1, pageSize: 24, delay: 0 };
 
 function SchoolBadge({ school }: { school: School }) {
   return <span className={`school-badge ${school === "NTHU" ? "school-nthu" : "school-nccu"}`}>{schoolLabel[school]}</span>;
@@ -311,29 +313,30 @@ function FavoriteButton({ course, saved, disabled, toggle }: { course: Course; s
   </button>;
 }
 
+function PlanButton({ course, planned, disabled, open }: { course: Course; planned: boolean; disabled: boolean; open: (course: Course) => void }) {
+  const label = `${planned ? "編輯課表" : "規劃課表"} ${course.title}`;
+  return <button type="button" aria-label={label} title={label} disabled={disabled}
+    className={`icon-button plan-icon${planned ? " icon-button-planned" : ""}`}
+    onClick={(event) => { event.stopPropagation(); open(course); }}>
+    <CalendarDays size={16} aria-hidden="true" />
+  </button>;
+}
+
 export default function Home() {
-  const [view, setView] = useState<"discover" | "map" | "favorites">("discover");
-  const [query, setQuery] = useState("");
-  const [searchAttempt, setSearchAttempt] = useState(0);
-  const [school, setSchool] = useState<"ALL" | School>("ALL");
-  const [level, setLevel] = useState<"ALL" | Course["level"]>("ALL");
-  const [language, setLanguage] = useState<"ALL" | Course["language"]>("ALL");
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<12 | 24 | 48>(24);
+  const [view, setView] = useState<"discover" | "map" | "favorites" | "plan">("discover");
+  const [discovery, setDiscovery] = useState(initialDiscovery);
+  const { query, school, level, language, pageSize } = discovery;
   const [columns, setColumns] = useState<1 | 2 | 3>(2);
-  const [bootstrapReady, setBootstrapReady] = useState(false);
-  const [discoverPage, setDiscoverPage] = useState<{ courses: Course[]; total: number; pages: number; loading: boolean; error?: string }>({
-    courses: [], total: 0, pages: 0, loading: true,
-  });
-  const [catalogCourses, setCatalogCourses] = useState<Course[]>([]);
-  const [catalogStatus, setCatalogStatus] = useState("正在載入課程…");
-  const [selected, setSelected] = useState<Course>(featuredMapCourses[0]);
+  const [selectedCourse, setSelected] = useState<Course>();
   const [comparison, setComparison] = useState<ComparisonSlots<Course>>([null, null]);
-  const compare: ComparisonSlots<Course> = [comparison[0]?.id === selected.id ? null : comparison[0],
-    comparison[1]?.id === selected.id ? null : comparison[1]];
   const [storedFavorites, setStoredFavorites] = useState<string[] | null>(null);
   const [favoriteStorageError, setFavoriteStorageError] = useState(false);
   const saved = storedFavorites ?? [];
+  const [planEntries, setPlanEntries] = useState<PlanEntry[] | null>(null);
+  const [planStorageError, setPlanStorageError] = useState(false);
+  const [planCourse, setPlanCourse] = useState<Course | null>(null);
+  const [planTerm, setPlanTerm] = useState<string>();
+  const plannedIds = useMemo(() => new Set(planEntries?.map(({ courseId }) => courseId)), [planEntries]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [account, setAccount] = useState<Account | null>(null);
@@ -347,6 +350,22 @@ export default function Home() {
   const transcriptLibrary = currentTranscriptState?.library;
   const activeTranscript = transcriptLibrary?.activeTranscript;
   const transcriptCourses = activeTranscript?.rows;
+  const bootstrap = useCourseCatalogBootstrap();
+  const catalog = useFullCourseCatalog(bootstrap.ready && (
+    view === "map" || (view === "favorites" && saved.length > 0) || (view === "plan" && Boolean(planEntries?.length))
+  ));
+  const discoverResult = useCourseDiscovery(bootstrap.ready && view === "discover", discovery);
+  const catalogCourses = useMemo(() => (catalog?.courses ?? []).map(apiCourseToCourse), [catalog?.courses]);
+  const courseById = useMemo(() => new Map(catalogCourses.map((course) => [course.id, course])), [catalogCourses]);
+  const selected = courseById.get(selectedCourse?.id ?? featuredMapCourses[0].id) ?? selectedCourse ?? catalogCourses[0] ?? featuredMapCourses[0];
+  const validComparison = rankComparisonCourses(selected, comparison.filter((course): course is Course => course !== null));
+  const compare: ComparisonSlots<Course> = [comparison[0] && validComparison.includes(comparison[0]) ? comparison[0] : null,
+    comparison[1] && validComparison.includes(comparison[1]) ? comparison[1] : null];
+  const discoverCourses = useMemo(() => (discoverResult?.data?.courses ?? []).map(apiCourseToCourse), [discoverResult?.data]);
+  const pagination = discoverResult?.data?.pagination;
+  const discoverError = bootstrap.error ?? discoverResult?.error;
+  const discoverLoading = !discoverError && !discoverResult;
+  const catalogStatus = bootstrap.error ?? catalog?.error ?? (catalog?.courses ? "" : "正在載入完整課程目錄…");
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -380,6 +399,19 @@ export default function Home() {
   }, [storedFavorites]);
 
   useEffect(() => {
+    queueMicrotask(() => {
+      try { setPlanEntries(readPlanEntries(localStorage.getItem(coursePlanKey))); }
+      catch { setPlanEntries([]); setPlanStorageError(true); }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!planEntries) return;
+    try { localStorage.setItem(coursePlanKey, JSON.stringify(planEntries)); }
+    catch { queueMicrotask(() => setPlanStorageError(true)); }
+  }, [planEntries]);
+
+  useEffect(() => {
     let active = true;
     void fetch("/api/auth/me").then(async (response) => await response.json() as { user: Account | null }).then((data) => { if (active) setAccount(data.user); }).catch(() => { if (active) setAccount(null); });
     return () => { active = false; };
@@ -398,148 +430,6 @@ export default function Home() {
     return () => controller.abort();
   }, [accountId]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const ensureBootstrap = async () => {
-      try {
-        const statusResponse = await fetch("/api/courses/bootstrap");
-        if (!statusResponse.ok) throw new Error("無法讀取匯入狀態");
-        let status = await statusResponse.json() as { imported: number; total: number; done: boolean };
-        let cursor = status.imported;
-        while (!status.done && !cancelled) {
-          setCatalogStatus(`正在初始化課程資料：${Math.min(cursor, status.total)} / ${status.total} 門`);
-          const response = await fetch("/api/courses/bootstrap", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cursor }) });
-          if (!response.ok) throw new Error("課程初始化失敗");
-          const next = await response.json() as { cursor: number; total: number; done: boolean };
-          cursor = next.cursor;
-          status = { imported: cursor, total: next.total, done: next.done };
-        }
-        if (!cancelled) {
-          setBootstrapReady(true);
-          setCatalogStatus("");
-        }
-      } catch (error) {
-        if (!cancelled) {
-          const message = error instanceof Error ? error.message : "課程資料載入失敗";
-          setCatalogStatus(message);
-          setDiscoverPage((current) => ({ ...current, loading: false, error: message }));
-        }
-      }
-    };
-    void ensureBootstrap();
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    if (!bootstrapReady) return;
-    const trimmed = query.trim();
-    const controller = new AbortController();
-    const timer = window.setTimeout(async () => {
-      setDiscoverPage((current) => ({ ...current, loading: true, error: undefined }));
-      try {
-        let courses: Course[] = [];
-        let total = 0;
-        let pages = 0;
-        if (trimmed) {
-          const response = await fetch("/api/semantic-search", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              query: trimmed,
-              school: school === "ALL" ? undefined : school,
-              level: level === "ALL" ? undefined : level,
-              language: language === "ALL" ? undefined : language,
-              page,
-              pageSize,
-            }),
-            signal: controller.signal,
-          });
-          if (response.ok) {
-            const data = await response.json() as SearchResponse;
-            courses = data.courses.map(apiCourseToCourse);
-            total = data.pagination.total;
-            pages = data.pagination.pages;
-          } else {
-            throw new Error("fallback");
-          }
-        } else {
-          const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize) });
-          if (school !== "ALL") params.set("school", school);
-          if (level !== "ALL") params.set("level", level);
-          if (language !== "ALL") params.set("language", language);
-          const response = await fetch(`/api/courses?${params.toString()}`, { signal: controller.signal });
-          if (!response.ok) throw new Error("無法讀取課程");
-          const data = await response.json() as { courses: ApiCourse[]; pagination: { page: number; pages: number; total: number } };
-          courses = data.courses.map(apiCourseToCourse);
-          total = data.pagination.total;
-          pages = data.pagination.pages;
-        }
-        if (controller.signal.aborted) return;
-        setDiscoverPage({ courses, total, pages, loading: false });
-        if (courses.length > 0) {
-          setSelected((current) => (current === featuredMapCourses[0] ? courses[0] : current));
-        }
-      } catch (error) {
-        if (controller.signal.aborted) return;
-        if (trimmed) {
-          try {
-            const params = new URLSearchParams({ page: String(page), pageSize: String(pageSize), q: trimmed });
-            if (school !== "ALL") params.set("school", school);
-            if (level !== "ALL") params.set("level", level);
-            if (language !== "ALL") params.set("language", language);
-            const fallback = await fetch(`/api/courses?${params.toString()}`, { signal: controller.signal });
-            if (fallback.ok) {
-              const data = await fallback.json() as { courses: ApiCourse[]; pagination: { page: number; pages: number; total: number } };
-              if (!controller.signal.aborted) {
-                setDiscoverPage({
-                  courses: data.courses.map(apiCourseToCourse),
-                  total: data.pagination.total,
-                  pages: data.pagination.pages,
-                  loading: false,
-                });
-              }
-              return;
-            }
-          } catch {
-            if (controller.signal.aborted) return;
-          }
-        }
-        setDiscoverPage((current) => ({ ...current, loading: false, error: error instanceof Error && error.message !== "fallback" ? error.message : "課程資料載入失敗" }));
-      }
-    }, trimmed && searchAttempt === 0 ? 250 : trimmed ? 180 : 0);
-    return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [bootstrapReady, page, pageSize, query, school, level, language, searchAttempt]);
-
-  useEffect(() => {
-    if (!bootstrapReady || catalogCourses.length > 0 || view === "discover") return;
-    let cancelled = false;
-    const loadFullCatalog = async () => {
-      try {
-        setCatalogStatus("正在載入完整課程目錄…");
-        const first = await fetch("/api/courses?page=1&pageSize=500");
-        if (!first.ok) throw new Error("無法讀取課程");
-        const firstData = await first.json() as { courses: ApiCourse[]; pagination: { pages: number; total: number } };
-        const pages = [firstData.courses];
-        for (let currentPage = 2; currentPage <= firstData.pagination.pages; currentPage += 1) {
-          if (cancelled) return;
-          const response = await fetch(`/api/courses?page=${currentPage}&pageSize=500`);
-          if (!response.ok) throw new Error("課程分頁載入失敗");
-          const data = await response.json() as { courses: ApiCourse[] };
-          pages.push(data.courses);
-        }
-        if (cancelled) return;
-        const loaded = pages.flat().map(apiCourseToCourse);
-        setCatalogCourses(loaded);
-        setSelected((current) => loaded.find((course) => course.id === current.id) ?? loaded[0] ?? current);
-        setCatalogStatus("");
-      } catch (error) {
-        if (!cancelled) setCatalogStatus(error instanceof Error ? error.message : "課程資料載入失敗");
-      }
-    };
-    void loadFullCatalog();
-    return () => { cancelled = true; };
-  }, [bootstrapReady, catalogCourses.length, view]);
-
   const toggleTheme = () => {
     const nextTheme = theme === "light" ? "dark" : "light";
     setTheme(nextTheme);
@@ -547,24 +437,31 @@ export default function Home() {
     document.documentElement.dataset.theme = nextTheme;
   };
 
-  const courseById = useMemo(() => new Map(catalogCourses.map((course) => [course.id, course])), [catalogCourses]);
   const favoriteCourses = saved.flatMap((id) => {
     const course = courseById.get(id);
     return course ? [course] : [];
   });
-  const resultCount = discoverPage.total;
-  const totalPages = Math.max(1, discoverPage.pages);
-  const currentPage = Math.min(page, totalPages);
-  const visibleCourses = view === "favorites" ? favoriteCourses : discoverPage.courses;
+  const visibleCourses = view === "favorites" ? favoriteCourses : discoverCourses;
   const toggleFavorite = (id: string) => setStoredFavorites((items) => items?.includes(id) ? items.filter((item) => item !== id) : [...(items ?? []), id]);
+  const removePlanEntry = (entry: PlanEntry) => setPlanEntries((items) => items?.filter((item) => item.courseId !== entry.courseId || item.term !== entry.term) ?? []);
+  const storePlanEntry = (entry: PlanEntry) => {
+    setPlanEntries((items) => [...(items ?? []).filter((item) => item.courseId !== entry.courseId || item.term !== entry.term), entry]);
+    setPlanTerm(entry.term);
+  };
+  const savePlanEntry = (entry: PlanEntry) => {
+    storePlanEntry(entry);
+    setPlanCourse(null);
+    setView("plan");
+  };
+  const updateDiscovery = (changes: Partial<DiscoveryRequest> = {}) => {
+    setDiscovery((current) => ({ ...current, page: 1, delay: 0, ...changes }));
+  };
   const submitSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    setPage(1);
-    setSearchAttempt((attempt) => attempt + 1);
+    updateDiscovery();
   };
-  const changePage = (nextPage: number) => {
-    const clamped = Math.min(totalPages, Math.max(1, nextPage));
-    setPage(clamped);
+  const changePage = (page: number) => {
+    updateDiscovery({ page });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -573,7 +470,7 @@ export default function Home() {
     [view, selected, catalogCourses, transcriptCourses],
   );
   const mapContinuations = useMemo(
-    () => view === "map" ? buildCourseMapContinuations(selected, catalogCourses) : [],
+    () => view === "map" ? buildCourseMapContinuations(selected, catalogCourses, selected.continuationSuggestions) : [],
     [view, selected, catalogCourses],
   );
   const studyProfile = transcriptLibrary?.profile ?? null;
@@ -587,7 +484,7 @@ export default function Home() {
     else setAuthPurpose("transcript");
   };
 
-  const resetFilters = () => { setSchool("ALL"); setLevel("ALL"); setLanguage("ALL"); setQuery(""); setPage(1); };
+  const resetFilters = () => updateDiscovery({ school: "ALL", level: "ALL", language: "ALL", query: "" });
   const logout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
     setAccount(null);
@@ -608,6 +505,7 @@ export default function Home() {
             <button className={`nav-pill ${view === "discover" ? "nav-pill-active" : ""}`} onClick={() => setView("discover")}><Compass size={15} /> 探索</button>
             <button className={`nav-pill ${view === "map" ? "nav-pill-active" : ""}`} onClick={() => setView("map")}><MapIcon size={15} /> 學習路徑</button>
             <button className={`nav-pill ${view === "favorites" ? "nav-pill-active" : ""}`} onClick={() => setView("favorites")}><Heart size={15} /> 收藏{saved.length > 0 && ` ${saved.length}`}</button>
+            <button className={`nav-pill ${view === "plan" ? "nav-pill-active" : ""}`} onClick={() => setView("plan")}><CalendarDays size={15} /> 課表</button>
           </nav>
           <button aria-label={theme === "light" ? "切換暗夜主題" : "切換亮色主題"} className="theme-toggle" onClick={toggleTheme}>
             {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}<span className="hidden lg:inline">{theme === "light" ? "暗夜" : "亮色"}</span>
@@ -630,39 +528,38 @@ export default function Home() {
       <div className="mx-auto max-w-[1500px] px-4 pb-24 sm:px-6 lg:px-8">
         {view === "discover" ? <section className="hero-grid relative overflow-hidden rounded-b-[36px] px-5 py-8 text-white sm:px-8 sm:py-10 lg:px-12">
           <div className="relative z-10 max-w-3xl">
-            <p className="max-w-2xl text-sm leading-7 text-white/70 sm:text-base">登入後上傳政大成績單，確認辨識出的課程與成績，再依你的學習軌跡探索下一門課。</p>
-            <form onSubmit={submitSearch} className="hero-search mt-5 flex max-w-3xl items-center gap-2 rounded-2xl p-2 shadow-[0_24px_60px_rgba(0,0,0,.22)]">
+            <form onSubmit={submitSearch} className="hero-search flex max-w-3xl items-center gap-2 rounded-2xl p-2 shadow-[0_24px_60px_rgba(0,0,0,.22)]">
               <Search className="ml-2 shrink-0 text-[#6d7773]" size={20} />
-              <input aria-label="搜尋課程" className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm outline-none sm:text-base" placeholder="輸入課名、課號、教師或想學的主題（例如：我想學做手機 APP）" maxLength={200} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
-              {query && <button type="button" aria-label="清除搜尋" onClick={() => { setQuery(""); setPage(1); }} className="rounded-lg p-1.5 text-[#6d7773] hover:text-foreground"><X size={16} /></button>}
-              <button type="submit" disabled={!query.trim() || discoverPage.loading} className="semantic-search-button shrink-0 rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-55">{discoverPage.loading && query.trim() ? "搜尋中…" : "搜尋"}</button>
+              <input aria-label="搜尋課程" className="min-w-0 flex-1 bg-transparent px-1 py-2 text-sm outline-none sm:text-base"
+                placeholder="輸入課名、課號、教師或想學的主題" maxLength={200} value={query}
+                onChange={(event) => updateDiscovery({ query: event.target.value, delay: event.target.value.trim() ? 250 : 0 })} />
+              {query && <button type="button" aria-label="清除搜尋" className="rounded-lg p-1.5 text-muted-foreground"
+                onClick={() => updateDiscovery({ query: "" })}><X size={16} /></button>}
+              <button type="submit" disabled={!query.trim()} className="semantic-search-button shrink-0 rounded-xl px-4 py-2.5 text-sm font-bold disabled:opacity-55">搜尋</button>
             </form>
-            <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-              {quickSearchExamples.map((example) => (
-                <button
-                  key={example}
-                  type="button"
-                  onClick={() => { setQuery(example); setPage(1); setSearchAttempt((attempt) => attempt + 1); }}
-                  className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-white/85 transition hover:bg-white/20"
-                >
-                  {example}
-                </button>
-              ))}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {quickSearchExamples.map((example) => <button key={example} type="button"
+                className="rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs text-white/85 hover:bg-white/20"
+                onClick={() => updateDiscovery({ query: example })}>{example}</button>)}
             </div>
           </div>
           <div className="hero-orbit hidden lg:block" aria-hidden="true"><span className="orbit-ring orbit-one" /><span className="orbit-ring orbit-two" /><span className="orbit-dot dot-one" /><span className="orbit-dot dot-two" /><span className="orbit-dot dot-three" /><span className="orbit-center"><Sparkles size={24} /></span></div>
         </section> : null}
 
-        <div className="mt-5 flex sm:hidden"><button className={`mobile-tab ${view === "discover" ? "mobile-tab-active" : ""}`} onClick={() => setView("discover")}><Compass size={16} />探索</button><button className={`mobile-tab ${view === "map" ? "mobile-tab-active" : ""}`} onClick={() => setView("map")}><MapIcon size={16} />學習路徑</button><button className={`mobile-tab ${view === "favorites" ? "mobile-tab-active" : ""}`} onClick={() => setView("favorites")}><Heart size={16} />收藏{saved.length > 0 && ` ${saved.length}`}</button></div>
+        <div className="mt-5 flex sm:hidden"><button className={`mobile-tab ${view === "discover" ? "mobile-tab-active" : ""}`} onClick={() => setView("discover")}><Compass size={16} />探索</button><button className={`mobile-tab ${view === "map" ? "mobile-tab-active" : ""}`} onClick={() => setView("map")}><MapIcon size={16} />學習路徑</button><button className={`mobile-tab ${view === "favorites" ? "mobile-tab-active" : ""}`} onClick={() => setView("favorites")}><Heart size={16} />收藏{saved.length > 0 && ` ${saved.length}`}</button><button className={`mobile-tab ${view === "plan" ? "mobile-tab-active" : ""}`} onClick={() => setView("plan")}><CalendarDays size={16} />課表</button></div>
 
-        {view !== "map" ? (
+        {view === "plan" ? <>
+          {Boolean(planEntries?.length) && catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
+          <CoursePlan entries={planEntries ?? []} term={planTerm} setTerm={setPlanTerm} explore={() => setView("discover")}
+            canEdit={(id) => courseById.has(id)} edit={(id) => setPlanCourse(courseById.get(id) ?? null)} remove={removePlanEntry} storageError={planStorageError} />
+        </> : view !== "map" ? (
           <section className={`mt-7 grid gap-6 ${view === "discover" ? "xl:grid-cols-[260px_minmax(0,1fr)]" : ""}`}>
             {view === "discover" && <aside className={`${filtersOpen ? "block" : "hidden"} xl:block`}>
               <div className="sticky top-24 rounded-3xl border border-black/8 bg-white/80 p-5 shadow-sm">
                 <div className="mb-5 flex items-center justify-between"><h2 className="flex items-center gap-2 text-sm font-bold"><SlidersHorizontal size={17} />篩選條件</h2><button className="text-xs font-semibold text-[#d65f43]" onClick={resetFilters}>清除</button></div>
-                <FilterGroup label="學校"><FilterButton active={school === "ALL"} onClick={() => { setSchool("ALL"); setPage(1); }}>全部</FilterButton><FilterButton active={school === "NTHU"} onClick={() => { setSchool("NTHU"); setPage(1); }}>清大</FilterButton><FilterButton active={school === "NCCU"} onClick={() => { setSchool("NCCU"); setPage(1); }}>政大</FilterButton></FilterGroup>
-                <FilterGroup label="課程層級"><FilterButton active={level === "ALL"} onClick={() => { setLevel("ALL"); setPage(1); }}>全部</FilterButton><FilterButton active={level === "大學部"} onClick={() => { setLevel("大學部"); setPage(1); }}>大學部</FilterButton><FilterButton active={level === "研究所"} onClick={() => { setLevel("研究所"); setPage(1); }}>研究所</FilterButton></FilterGroup>
-                <FilterGroup label="授課語言"><FilterButton active={language === "ALL"} onClick={() => { setLanguage("ALL"); setPage(1); }}>全部</FilterButton><FilterButton active={language === "中文"} onClick={() => { setLanguage("中文"); setPage(1); }}>中文</FilterButton><FilterButton active={language === "英文"} onClick={() => { setLanguage("英文"); setPage(1); }}>英文</FilterButton></FilterGroup>
+                <FilterGroup label="學校"><FilterButton active={school === "ALL"} onClick={() => updateDiscovery({ school: "ALL" })}>全部</FilterButton><FilterButton active={school === "NTHU"} onClick={() => updateDiscovery({ school: "NTHU" })}>清大</FilterButton><FilterButton active={school === "NCCU"} onClick={() => updateDiscovery({ school: "NCCU" })}>政大</FilterButton></FilterGroup>
+                <FilterGroup label="課程層級"><FilterButton active={level === "ALL"} onClick={() => updateDiscovery({ level: "ALL" })}>全部</FilterButton><FilterButton active={level === "大學部"} onClick={() => updateDiscovery({ level: "大學部" })}>大學部</FilterButton><FilterButton active={level === "研究所"} onClick={() => updateDiscovery({ level: "研究所" })}>研究所</FilterButton></FilterGroup>
+                <FilterGroup label="授課語言"><FilterButton active={language === "ALL"} onClick={() => updateDiscovery({ language: "ALL" })}>全部</FilterButton><FilterButton active={language === "中文"} onClick={() => updateDiscovery({ language: "中文" })}>中文</FilterButton><FilterButton active={language === "英文"} onClick={() => updateDiscovery({ language: "英文" })}>英文</FilterButton></FilterGroup>
               </div>
             </aside>}
 
@@ -676,59 +573,45 @@ export default function Home() {
                   <span className="filter-summary"><University size={13} />{school === "ALL" ? "兩校" : schoolLabel[school]}</span>
                   <span className="filter-summary"><GraduationCap size={13} />{level === "ALL" ? "所有層級" : level}</span>
                   <span className="filter-summary"><Languages size={13} />{language === "ALL" ? "所有語言" : language}</span>
-                  <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-[#6d7773]">
-                    <span role="status">
-                      {catalogStatus || (discoverPage.loading ? (query.trim() ? "搜尋中…" : "載入中…") : `符合 ${resultCount.toLocaleString("zh-TW")} 門`)}
-                    </span>
-                    <label className="inline-flex items-center gap-1.5">
-                      <span>每頁</span>
-                      <select
-                        aria-label="單頁呈現數量"
-                        value={pageSize}
-                        onChange={(event) => { setPageSize(Number(event.target.value) as 12 | 24 | 48); setPage(1); }}
-                        className="rounded-lg border border-black/10 bg-white/80 px-2 py-1 text-xs font-medium text-foreground outline-none dark:border-white/15 dark:bg-white/10"
-                      >
-                        <option value={12}>12 門</option>
-                        <option value={24}>24 門</option>
-                        <option value={48}>48 門</option>
+                  <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                    <span role="status">{discoverLoading ? query.trim() ? "搜尋中…" : "正在載入課程…" : pagination && `符合 ${pagination.total.toLocaleString("zh-TW")} 門`}</span>
+                    <label className="flex items-center gap-1.5">每頁
+                      <select aria-label="每頁課程數" className="rounded-lg border bg-background px-1.5 py-1" value={pageSize}
+                        onChange={(event) => updateDiscovery({ pageSize: Number(event.target.value) as DiscoveryRequest["pageSize"] })}>
+                        {pageSizes.map((size) => <option key={size} value={size}>{size} 門</option>)}
                       </select>
                     </label>
-                    <div className="hidden items-center gap-1 rounded-lg border border-black/10 bg-white/80 p-0.5 lg:inline-flex dark:border-white/15 dark:bg-white/10" role="group" aria-label="每列顯示欄數">
-                      {([1, 2, 3] as const).map((count) => (
-                        <button
-                          key={count}
-                          type="button"
-                          onClick={() => setColumns(count)}
-                          aria-pressed={columns === count}
-                          className={`rounded-md px-2 py-0.5 text-xs font-medium transition ${columns === count ? "bg-foreground text-background" : "text-[#6d7773] hover:text-foreground"}`}
-                        >
-                          {count} 欄
-                        </button>
-                      ))}
+                    <div className="hidden items-center gap-0.5 rounded-lg border bg-background p-0.5 lg:flex" role="group" aria-label="每列顯示欄數">
+                      {courseColumns.map((count) => <button key={count} type="button" aria-pressed={columns === count}
+                        className={`rounded-md px-2 py-1 ${columns === count ? "bg-foreground text-background" : "hover:text-foreground"}`}
+                        onClick={() => setColumns(count)}>{count} 欄</button>)}
                     </div>
                   </div>
                 </div>
-                {discoverPage.error && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="status">{discoverPage.error}</p>}
+                {discoverError && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="alert">
+                  {discoverError} {bootstrap.ready && <button type="button" className="underline" onClick={() => updateDiscovery({ page: discovery.page })}>重試</button>}
+                </p>}
+                {discoverResult?.fallback && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="status">語意搜尋暫時無法使用，目前顯示文字搜尋結果。</p>}
               </> : <p className="mb-4 text-sm text-[#6d7773]">{saved.length} 門課程・收藏儲存在此瀏覽器。</p>}
               {favoriteStorageError && <p className="semantic-hint mb-4 rounded-2xl border px-4 py-3 text-sm" role="status">此瀏覽器目前無法儲存收藏。</p>}
-              <div className={`grid gap-4 ${columns === 1 ? "grid-cols-1" : columns === 3 ? "lg:grid-cols-2 xl:grid-cols-3" : "lg:grid-cols-2"}`}>
+              <div className={`grid gap-4 ${view === "favorites" || columns === 2 ? "lg:grid-cols-2" : columns === 3 ? "lg:grid-cols-2 xl:grid-cols-3" : "grid-cols-1"}`}>
                 {visibleCourses.map((course) => (
                   <article key={course.id} className={`course-card group ${selected.id === course.id ? "course-card-selected" : ""}`} onClick={() => openCourse(course)}>
-                    <div className="flex items-start justify-between gap-3"><div className="flex items-center gap-2"><SchoolBadge school={course.school} /><span className="text-[11px] font-bold tracking-wide text-[#7d8783]">{course.code}</span></div><FavoriteButton course={course} saved={saved.includes(course.id)} disabled={!storedFavorites} toggle={toggleFavorite} /></div>
+                    <div className="flex items-start justify-between gap-3"><div className="flex items-center gap-2"><SchoolBadge school={course.school} /><span className="text-[11px] font-bold tracking-wide text-[#7d8783]">{course.code}</span></div><div className="flex shrink-0 gap-1.5"><FavoriteButton course={course} saved={saved.includes(course.id)} disabled={!storedFavorites} toggle={toggleFavorite} /><PlanButton course={course} planned={plannedIds.has(course.id)} disabled={!planEntries} open={setPlanCourse} /></div></div>
                     <h3 className="mt-4 text-lg font-bold tracking-tight"><button type="button" className="block w-full text-left" onClick={(event) => { event.stopPropagation(); openCourse(course); }}>{course.title}</button></h3><p className="mt-1 line-clamp-1 text-xs text-[#77817d]">{course.titleEn}</p><p className="mt-3 line-clamp-2 text-sm leading-6 text-[#53605c]">{course.summary}</p>
                     <div className="mt-4 flex flex-wrap gap-1.5">{course.tags.map((tag) => <span key={tag} className="tag">{tag}</span>)}</div>
                     <div className="mt-5 space-y-1 border-t border-black/7 pt-4 text-[11px] text-[#6d6872]"><p className="flex items-center gap-1.5"><Clock3 size={12} />{course.latestOfferingTerm ? `${course.latestOfferingTerm} 開課・查看分班時間` : course.time}</p><p className="flex items-center gap-1.5"><BookOpen size={12} />{course.credits} 學分・{course.unit}</p></div>
                   </article>
                 ))}
               </div>
-              {view === "discover" && visibleCourses.length > 0 && totalPages > 1 && (
-                <PaginationBar page={currentPage} totalPages={totalPages} onChange={changePage} />
-              )}
-              {view === "discover" && !discoverPage.loading && visibleCourses.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Search className="mx-auto text-[#9aa29f]" /><h3 className="mt-3 font-bold">{bootstrapReady ? "沒有符合條件的課程" : catalogStatus || "正在載入課程…"}</h3>{bootstrapReady && <><p className="mt-1 text-sm text-[#75807c]">試著清除部分篩選條件或換一個關鍵字。</p><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={resetFilters}>清除全部</button></>}</div>}
-              {view === "favorites" && visibleCourses.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Heart className="mx-auto text-[#9aa29f]" /><h2 className="mt-3 font-bold">{!storedFavorites ? "正在讀取收藏" : !saved.length ? "還沒有收藏的課程" : catalogCourses.length ? "收藏的課程目前未列在課程目錄中" : catalogStatus}</h2><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={() => setView("discover")}>探索課程</button></div>}
+              {view === "discover" && pagination && pagination.pages > 1 &&
+                <CoursePagination page={pagination.page} totalPages={pagination.pages} onChange={changePage} />}
+              {view === "discover" && pagination?.total === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Search className="mx-auto text-[#9aa29f]" /><h3 className="mt-3 font-bold">沒有符合條件的課程</h3><p className="mt-1 text-sm text-[#75807c]">試著清除部分篩選條件或換一個關鍵字。</p><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={resetFilters}>清除全部</button></div>}
+              {view === "favorites" && visibleCourses.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Heart className="mx-auto text-[#9aa29f]" /><h2 className="mt-3 font-bold">{!storedFavorites ? "正在讀取收藏" : !saved.length ? "還沒有收藏的課程" : catalogStatus || "收藏的課程目前未列在課程目錄中"}</h2><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={() => setView("discover")}>探索課程</button></div>}
             </div>
           </section>
         ) : <>
+          {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
           <LearningPathHero selected={selected} branches={mapBranches} continuations={mapContinuations} setSelected={setSelected}
             openDetails={setCourseDetailsOpen} chooseTarget={() => setView("discover")} openTranscript={openTranscriptFlow}
             activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
@@ -754,10 +637,37 @@ export default function Home() {
         onLibraryChange={(library) => setTranscriptState({ accountId: account.id, library })} />}
       {courseDetailsOpen && <CourseDetailsModal key={courseDetailsOpen.id} course={courseDetailsOpen}
         favorite={<FavoriteButton course={courseDetailsOpen} saved={saved.includes(courseDetailsOpen.id)} disabled={!storedFavorites} toggle={toggleFavorite} />}
+        planEntries={planEntries} addToPlan={storePlanEntry}
+        openPlanPicker={(course) => { setCourseDetailsOpen(null); setPlanCourse(course); }}
+        showPlan={(term) => { setCourseDetailsOpen(null); setPlanTerm(term); setView("plan"); }}
         showMap={() => { setSelected(courseDetailsOpen); setCourseDetailsOpen(null); setView("map"); }}
-        requestedCode={view === "discover" ? normalizeNccuCourseCode(query) : ""} close={() => setCourseDetailsOpen(null)} />}
+        requestedCode={view === "discover" ? normalizeNccuCourseCode(courseSearchSubject(query)) : ""} close={() => setCourseDetailsOpen(null)} />}
+      {planCourse && <CoursePlanPicker key={planCourse.id} course={planCourse} entries={planEntries ?? []} preferredTerm={planTerm}
+        close={() => setPlanCourse(null)} save={savePlanEntry} />}
     </main>
   );
+}
+
+function CoursePagination({ page, totalPages, onChange }: { page: number; totalPages: number; onChange: (page: number) => void }) {
+  const pages = totalPages <= 7
+    ? Array.from({ length: totalPages }, (_, index) => index + 1)
+    : [...new Set([1, page - 1, page, page + 1, totalPages].filter((number) => number >= 1 && number <= totalPages))];
+  const buttonStyle = "inline-flex items-center justify-center gap-1 rounded-lg border px-3 py-2 text-xs font-semibold disabled:opacity-40";
+  return <nav className="mt-6 flex flex-wrap items-center justify-center gap-1.5" aria-label="課程分頁">
+    <button type="button" className={`${buttonStyle} bg-background`} disabled={page === 1} onClick={() => onChange(page - 1)}>
+      <ChevronLeft size={14} aria-hidden="true" />上一頁
+    </button>
+    {pages.map((number, index) => <Fragment key={number}>
+      {index > 0 && number > pages[index - 1] + 1 && <span className="px-1 text-xs text-muted-foreground" aria-hidden="true">…</span>}
+      <button type="button" aria-label={`第 ${number} 頁`} aria-current={number === page ? "page" : undefined}
+        className={`${buttonStyle} min-w-9 ${number === page ? "bg-foreground text-background" : "bg-background"}`}
+        onClick={() => { if (number !== page) onChange(number); }}>{number}</button>
+    </Fragment>)}
+    <button type="button" className={`${buttonStyle} bg-background`} disabled={page === totalPages} onClick={() => onChange(page + 1)}>
+      下一頁<ChevronRight size={14} aria-hidden="true" />
+    </button>
+    <span className="ml-1 text-xs text-muted-foreground">第 {page} / {totalPages} 頁</span>
+  </nav>;
 }
 
 function AuthDialog({ close, onAuthenticated, purpose }: {
@@ -901,34 +811,62 @@ function TeacherReviews({ groups }: { groups: TeacherReviewGroup[] }) {
   </section>;
 }
 
-function NccuCourseOfferings({ rows, requestedCode }: { rows: NccuOffering[]; requestedCode: string }) {
+function NccuCourseOfferings({ course, rows, requestedCode, sectionRef, planEntries, addToPlan, showPlan }: {
+  course: Course; rows: NccuOffering[]; requestedCode: string; sectionRef: React.Ref<HTMLElement>;
+  planEntries: readonly PlanEntry[] | null; addToPlan: (entry: PlanEntry) => void; showPlan: (term: string) => void;
+}) {
   const semesters = [...new Set(rows.map(({ semester }) => semester))];
   const [semester, setSemester] = useState(() => rows.find(({ code }) => code === requestedCode)?.semester ?? semesters[0]);
   const visible = rows.filter((row) => row.semester === semester);
-  return <section aria-label="開課班次">
+  const planned = planEntries?.find(({ courseId, term }) => courseId === course.id && term === semester);
+  return <section aria-label="開課班次" ref={sectionRef} tabIndex={-1}>
     <h3>開課班次</h3>
-    <label className="mb-3 flex w-fit items-center gap-2 text-xs">
-      學期
-      <select value={semester} onChange={(event) => setSemester(event.target.value)} className="rounded-lg border bg-background px-2 py-1.5">
-        {semesters.map((term) => <option key={term} value={term}>{term}</option>)}
-      </select>
-    </label>
+    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <label className="flex items-center gap-2 text-xs">
+        學期
+        <select value={semester} onChange={(event) => setSemester(event.target.value)} className="rounded-lg border bg-background px-2 py-1.5">
+          {semesters.map((term) => <option key={term} value={term}>{term}</option>)}
+        </select>
+      </label>
+      {planned && <button type="button" className="course-compare-action" onClick={() => showPlan(planned.term)}><CalendarDays size={15} aria-hidden="true" />查看課表</button>}
+    </div>
+    <p className="sr-only" role="status">{planned && `${planned.term} 班次 ${planned.code} 已加入課表`}</p>
     <ul className="grid gap-2 sm:grid-cols-2">
-      {visible.map((offering) => <li key={offering.code} className="rounded-xl border bg-background p-3 text-xs">
-        <p className="font-semibold">{offering.code}{offering.language && <span className="ml-2 font-normal text-muted-foreground">{offering.language}</span>}</p>
-        {offering.title && <p className="mt-1 text-muted-foreground">該學期課名 {offering.title}</p>}
-        <p className="mt-1 text-muted-foreground">{offering.teacher || "授課教師待確認"}・{offering.schedule ?? "上課時間待確認"}</p>
-        <a className="mt-2 inline-flex items-center gap-1 underline underline-offset-2" href={offering.sourceUrl} target="_blank" rel="noreferrer"><ExternalLink size={12} aria-hidden="true" />查看班次來源<span className="sr-only"> {offering.semester} {offering.code}</span></a>
-      </li>)}
+      {visible.map((offering) => {
+        const section = planSectionFromOffering(offering);
+        const time = section ? describeMeetings(parsePlanMeetings(course.school, section.slots)) : "";
+        const added = planned?.code === offering.code;
+        const action = added ? "已加入課表" : planned ? "改選此班" : "加入課表";
+        return <li key={offering.code} className="rounded-xl border bg-background p-3 text-xs" data-planned={added}>
+          <p className="font-semibold">{offering.code}{offering.language && <span className="ml-2 font-normal text-muted-foreground">{offering.language}</span>}</p>
+          {offering.title && <p className="mt-1 text-muted-foreground">該學期課名 {offering.title}</p>}
+          <p className="mt-1 text-muted-foreground">{offering.teacher || "授課教師待確認"}・{time || offering.schedule || "上課時間待確認"}</p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <a className="inline-flex items-center gap-1 underline underline-offset-2" href={offering.sourceUrl} target="_blank" rel="noreferrer"><ExternalLink size={12} aria-hidden="true" />查看班次來源<span className="sr-only"> {offering.semester} {offering.code}</span></a>
+            {section && <button type="button" className="course-compare-action" aria-label={`${action} ${offering.code}`} disabled={!planEntries || added}
+              onClick={() => addToPlan({ ...section, courseId: course.id, school: course.school, title: course.title })}>
+              {added ? <Check size={15} aria-hidden="true" /> : <CalendarDays size={15} aria-hidden="true" />}{action}
+            </button>}
+          </div>
+        </li>;
+      })}
     </ul>
   </section>;
 }
 
-function CourseDetailsModal({ course, requestedCode, favorite, showMap, close }: {
+function CourseDetailsModal({ course, requestedCode, favorite, planEntries, addToPlan, openPlanPicker, showPlan, showMap, close }: {
   course: Course; requestedCode: string; favorite: React.ReactNode; showMap: () => void; close: () => void;
+  planEntries: readonly PlanEntry[] | null; addToPlan: (entry: PlanEntry) => void; openPlanPicker: (course: Course) => void; showPlan: (term: string) => void;
 }) {
   const [detail, setDetail] = useState<CourseApiDetail | null>(null);
   const [status, setStatus] = useState("正在載入課程資料…");
+  const offeringsSection = useRef<HTMLElement>(null);
+  function chooseSchedule() {
+    const section = offeringsSection.current;
+    if (!section) { openPlanPicker(course); return; }
+    section.scrollIntoView({ block: "start" });
+    section.focus({ preventScroll: true });
+  }
   useEffect(() => {
     let active = true;
     void fetch(`/api/courses/${encodeURIComponent(course.id)}`).then(async (response) => {
@@ -948,11 +886,15 @@ function CourseDetailsModal({ course, requestedCode, favorite, showMap, close }:
       <h2>{course.title}</h2>
       <p className="course-info-en">{course.titleEn}</p>
       <div className="course-info-meta"><span>{course.unit}</span><span>{course.credits} 學分</span><span>{course.level}</span>{!detail?.offerings?.length && <span>{course.language}</span>}</div>
-      <div className="mt-3 flex items-center gap-3">{favorite}<button className="path-inline-detail" onClick={showMap}><MapIcon size={15} />設為學習地圖目標</button></div>
+      <div className="mt-3 flex items-center gap-3">{favorite}
+        <PlanButton course={course} planned={Boolean(planEntries?.some(({ courseId }) => courseId === course.id))} disabled={!planEntries} open={chooseSchedule} />
+        <button className="path-inline-detail" onClick={showMap}><MapIcon size={15} />設為學習地圖目標</button>
+      </div>
     </div>
     <div className="course-info-body">
       {status ? <p className="course-info-status">{status}</p> : <>
-        {!!detail?.offerings?.length && <NccuCourseOfferings rows={detail.offerings} requestedCode={requestedCode} />}
+        {!!detail?.offerings?.length && <NccuCourseOfferings course={course} rows={detail.offerings} requestedCode={requestedCode} sectionRef={offeringsSection}
+          planEntries={planEntries} addToPlan={addToPlan} showPlan={showPlan} />}
         <CourseTextSection title="課程簡介" points={detail?.descriptionPoints ?? []}
           original={detail?.description ?? ""} originalLabel="查看課程簡介原文" />
         <CourseTextSection title="課程目標與學習成效" points={detail?.objectivePoints ?? []}
@@ -1017,22 +959,25 @@ function LearningContinuations({ continuations, openDetails, setSelected }: {
     {continuations.length ? <ul className="learning-continuation-list">
       {continuations.map((item) => <li key={item.course.id} className="learning-branch-card" data-school={item.course.school}>
         <div className="learning-continuation-meta">
-          <span>{item.relation === "official" ? "官方先修關聯" : "大綱延伸建議"}</span>
+          <span>{item.relation === "official" ? "官方先修關聯" : item.match === "sequence" ? "課名序列建議"
+            : item.match === "topic" ? "課名與大綱比對" : "大綱延伸建議"}</span>
           <span>{schoolLabel[item.course.school]}・{item.course.unit}</span>
         </div>
         <button className="learning-branch-title" onClick={() => openDetails(item.course)}>{item.course.title}</button>
         <p className="learning-continuation-reason">{item.reason}</p>
-        {item.relation === "official" && <details className="learning-continuation-requirements">
+        {(item.requirements.length > 0 || item.notes.length > 0) && <details className="learning-continuation-requirements" open={item.relation === "extension"}>
           <summary>查看完整先修條件</summary>
           {item.requirements.length > 1 && <p>各組條件皆須符合。</p>}
-          <ul>{item.requirements.map((requirement, index) => <li key={index}>{requirement}</li>)}</ul>
+          {item.requirements.length > 0 && <ul>{item.requirements.map((requirement, index) => <li key={index}>{requirement}</li>)}</ul>}
           {item.notes.map((note) => <p key={note}>{note}</p>)}
         </details>}
+        {item.relation === "extension" && item.course.prerequisites?.trim() === "無先修設定" &&
+          <p className="learning-continuation-requirements">課綱未列先修條件。</p>}
         <div className="learning-branch-actions">
           <button onClick={() => setSelected(item.course)} aria-label={`將${item.course.title}設為目標`}>設為目標</button>
         </div>
       </li>)}
-    </ul> : <p className="learning-branch-empty">目前沒有已確認的後續課程。</p>}
+    </ul> : <p className="learning-branch-empty">目前找不到有足夠課程資料支持的後續推薦。</p>}
   </section>;
 }
 
@@ -1081,8 +1026,7 @@ function LearningPathHero({ selected, branches, continuations, setSelected, open
         <div className="learning-goal-meta">
           <span>目標課程</span>
           <div className="learning-goal-tools">
-            <CourseComparison target={selected} courses={compare} catalog={catalog} onChange={changeComparison} schoolLabels={schoolLabel}
-              related={[...branches.flatMap(({ courses }) => courses), ...continuations.map(({ course }) => course)]} />
+            <CourseComparison target={selected} courses={compare} catalog={catalog} onChange={changeComparison} schoolLabels={schoolLabel} />
             <span>{schoolLabel[selected.school]}</span>
           </div>
         </div>
@@ -1237,61 +1181,5 @@ function RecommendationMap({ selected, setSelected, compare, catalog, branches, 
         {historyOpen && <div className="mt-3 grid gap-2 border-t pt-3 md:grid-cols-2 xl:grid-cols-3">{savedMaps.length ? savedMaps.map((map) => <div key={map.id} className="saved-map-row flex items-center gap-2 rounded-xl border p-3">{editingMapId === map.id ? <><input aria-label="新的地圖名稱" className="map-name-input min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-xs" value={editingName} onChange={(event) => setEditingName(event.target.value)} autoFocus /><button aria-label="保存名稱" className="mini-action" onClick={() => renameMap(map, editingName)}><Check size={13} /></button><button aria-label="取消改名" className="mini-action" onClick={() => setEditingMapId(null)}><X size={13} /></button></> : <><button className="min-w-0 flex-1 text-left" onClick={() => openMap(map)}><span className="block truncate text-xs font-bold">{map.name}</span><span className="mt-1 block text-[10px] text-muted-foreground">{new Date(map.updatedAt).toLocaleString("zh-TW")}</span></button><button aria-label="重新命名" className="mini-action" onClick={() => { setEditingMapId(map.id); setEditingName(map.name); setDeleteConfirmId(null); }}><Pencil size={13} /></button>{deleteConfirmId === map.id ? <button aria-label="確認刪除" className="mini-action danger confirm-delete" onClick={() => deleteMap(map)}>確定</button> : <button aria-label="刪除地圖" className="mini-action danger" onClick={() => { setDeleteConfirmId(map.id); setEditingMapId(null); }}><Trash2 size={13} /></button>}</>}</div>) : <p className="py-3 text-xs text-muted-foreground">尚無紀錄，替目前路徑命名後儲存。</p>}</div>}
       </div>
     </section>
-  );
-}
-
-function PaginationBar({ page, totalPages, onChange }: {
-  page: number; totalPages: number; onChange: (nextPage: number) => void;
-}) {
-  const items: (number | "ellipsis-left" | "ellipsis-right")[] = [];
-  if (totalPages <= 7) {
-    for (let i = 1; i <= totalPages; i += 1) items.push(i);
-  } else {
-    items.push(1);
-    const start = Math.max(2, page - 1);
-    const end = Math.min(totalPages - 1, page + 1);
-    if (start > 2) items.push("ellipsis-left");
-    for (let i = start; i <= end; i += 1) items.push(i);
-    if (end < totalPages - 1) items.push("ellipsis-right");
-    items.push(totalPages);
-  }
-
-  return (
-    <nav className="mt-6 flex flex-wrap items-center justify-center gap-1.5" aria-label="課程分頁">
-      <button
-        type="button"
-        disabled={page <= 1}
-        onClick={() => onChange(page - 1)}
-        className="inline-flex items-center gap-1 rounded-xl border border-black/10 bg-white/80 px-3 py-2 text-xs font-semibold transition hover:bg-white disabled:pointer-events-none disabled:opacity-40 dark:border-white/15 dark:bg-white/10"
-      >
-        <ChevronLeft size={14} />上一頁
-      </button>
-      {items.map((item) => typeof item === "number" ? (
-        <button
-          key={item}
-          type="button"
-          aria-current={item === page ? "page" : undefined}
-          onClick={() => onChange(item)}
-          className={`min-w-9 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-            item === page
-              ? "border-foreground bg-foreground text-background"
-              : "border-black/10 bg-white/80 hover:bg-white dark:border-white/15 dark:bg-white/10"
-          }`}
-        >
-          {item}
-        </button>
-      ) : (
-        <span key={item} className="px-1.5 text-xs text-[#6d7773]" aria-hidden="true">…</span>
-      ))}
-      <button
-        type="button"
-        disabled={page >= totalPages}
-        onClick={() => onChange(page + 1)}
-        className="inline-flex items-center gap-1 rounded-xl border border-black/10 bg-white/80 px-3 py-2 text-xs font-semibold transition hover:bg-white disabled:pointer-events-none disabled:opacity-40 dark:border-white/15 dark:bg-white/10"
-      >
-        下一頁<ChevronRight size={14} />
-      </button>
-      <span className="ml-2 text-xs text-[#6d7773]">第 {page} / {totalPages} 頁</span>
-    </nav>
   );
 }

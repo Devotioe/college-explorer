@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { curricula, curriculumId, groupCurriculumRequirements, resolveCurriculum } from "../lib/curricula.ts";
+import { curricula, curriculumId, groupCurriculumRequirements, nccuRequirementTableUrl, resolveCurriculum } from "../lib/curricula.ts";
 
 test("same-year requirements stay separate by department and use the published course codes", () => {
   const cs = curricula.find(({ year, department }) => year === 115 && department === "資訊工程學系");
@@ -45,4 +45,28 @@ test("keeps new department records scoped to verified cohorts and course familie
   assert.deepEqual(risk.map(({ year }) => year), [115, 114, 113, 112, 111, 110]);
   assert.equal(risk.find(({ year }) => year === 110).required.find(({ title }) => title === "微積分").code, "308002");
   assert.equal(risk.find(({ year }) => year === 110).required.find(({ title }) => title === "風險管理").semester, 2);
+});
+
+test("imports distinct NCCU undergraduate tracks and separates their verified cohorts", () => {
+  const nccu = curricula.filter(({ school }) => school === "NCCU");
+  assert.equal(new Set(nccu.map(curriculumId)).size, nccu.length);
+  for (const year of [112, 113, 114, 115]) {
+    const accounting = nccu.find((item) => item.year === year && item.department === "會計學系");
+    assert.equal(accounting.source, nccuRequirementTableUrl(String(year)));
+    assert.ok(accounting.required.some(({ title }) => title === "高級會計學（一）"));
+    assert.ok(!accounting.required.some(({ title }) => title === "人力資源管理"));
+  }
+  const european = nccu.filter(({ year, department }) => year === 115 && department === "歐洲語文學系");
+  assert.deepEqual(european.map(({ track }) => track), ["法文組", "德文組", "西班牙文組"]);
+  assert.equal(european[1].required.find(({ title }) => title === "初級德文語法").semester, 1);
+  assert.ok(!european[0].required.some(({ title }) => title === "初級德文語法"));
+
+  const accounting = nccu.find(({ year, department }) => year === 115 && department === "會計學系");
+  const catalog = [
+    { school: "NCCU", code: "000314011", level: "大學部", title: "初級會計學（一）" },
+    { school: "NCCU", code: "703999001", level: "大學部", title: "民法概要" },
+  ];
+  const firstSemester = groupCurriculumRequirements(accounting, catalog).find(({ semester }) => semester === 1);
+  assert.equal(firstSemester.entries.find(({ title }) => title === "初級會計學（一）").course?.code, "000314011");
+  assert.equal(firstSemester.entries.find(({ title }) => title === "民法概要").course, undefined);
 });

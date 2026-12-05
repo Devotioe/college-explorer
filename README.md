@@ -105,6 +105,8 @@ node scripts/build-nccu-course-index.mjs
 node scripts/refresh-nccu-course-seed.mjs
 ```
 
+課程地圖另外讀取 `data/course-continuations.json`。更新任一校課程資料後，執行 `npm run courses:continuations` 重新比對兩校課名、課綱與系列課程，並查看推薦覆蓋統計。頁面保留官方先修關聯與已核對的延伸課，另外顯示最多三門延伸建議。
+
 ## 更新政大 Dcard 教師評價
 
 用 Node.js 22.13 以上版本執行以下指令。

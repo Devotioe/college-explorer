@@ -53,7 +53,7 @@ for (const item of nccuCourses) {
       language: item.language || "語言待確認",
       schedule: "時間請見政大課程大綱",
       capacity: null,
-      source: "nccu_course_history.csv",
+      source: item.source || "nccu_course_history.csv",
     }],
   });
 }

@@ -1,8 +1,13 @@
 import { normalizeNccuCourseCode } from "./nccu-course-code.mjs";
+import { courseSearchSubject, normalizeCourseSearch as normalize } from "./course-search-query.mjs";
 
-// Query aliases describe an intent. Course aliases may also identify a skill
-// that supports that intent, even when the intended project is not mentioned.
-type Concept = { topic: string; query: readonly string[]; related: readonly string[]; paraphrase?: RegExp };
+// Query aliases describe an intent. Direct course terms can omit shorthand
+// that is useful in a query but too broad to establish course relevance.
+type Concept = { topic: string; query: readonly string[]; direct?: readonly string[]; related: readonly string[]; paraphrase?: RegExp };
+
+const financialStatementTerms = [
+  "財務報表分析", "財報分析", "財務報表", "financial statement analysis", "financial statements", "financial statement",
+] as const;
 
 const concepts: readonly Concept[] = [
   { topic: "行動應用開發", query: ["app", "手機應用", "行動應用", "應用程式", "mobile app", "android", "ios"], related: ["程式設計", "軟體開發", "人機互動", "programming", "software development"] },
@@ -27,21 +32,27 @@ const concepts: readonly Concept[] = [
   { topic: "政策、法律與治理", query: ["公共政策", "公共議題", "政策分析", "科技法律", "public policy", "policy analysis"], related: ["公共行政", "政策評估", "公共治理", "法規"] },
   { topic: "互動設計", query: ["使用者體驗", "介面設計", "互動設計", "人機互動", "ux", "user experience"], related: ["設計思考", "使用者研究", "原型設計", "human computer interaction"] },
   { topic: "資訊安全", query: ["資安", "資訊安全", "網路安全", "cybersecurity", "information security"], related: ["密碼學", "網路防禦", "cryptography"] },
+  {
+    topic: "財務報表分析",
+    query: [...financialStatementTerms, "財報", "資產負債表", "損益表", "現金流量表", "balance sheet", "income statement", "cash flow statement"],
+    direct: financialStatementTerms,
+    related: [
+      "財務報導", "初級會計學", "基礎會計", "會計學", "財務會計", "資產負債表", "損益表", "現金流量表",
+      "financial reporting", "financial accounting", "fundamental accounting", "balance sheet", "income statement", "cash flow statement",
+    ],
+  },
   { topic: "金融與投資", query: ["理財", "投資", "金融", "finance", "investment"], related: ["財務管理", "資產定價", "金融市場", "投資組合"] },
 ];
 
 type SearchCourse = {
   id: string; code: string; titleZh: string; titleEn: string; department: string;
-  topics: string[]; teacher?: string | null; description?: string | null; objectives?: string | null; syllabusUrl?: string | null; school: string; level?: string;
+  teacher?: string | null;
+  topics: string[]; description?: string | null; objectives?: string | null; syllabusUrl?: string | null; school: string; level?: string;
 };
 type Source = "課名" | "課號" | "授課教師" | "開課單位" | "課程標籤" | "課程簡介" | "課程目標／大綱";
 type SearchField = { source: Source; value: string; normalized: string; weight: number };
 type Evidence = { topic?: string; queryTerm: string; matchedTerm: string; source: Source; excerpt: string; related: boolean };
 export type CourseRecommendation = { id: string; evidence: Evidence[]; syllabusUrl?: string };
-
-function normalize(value: string) {
-  return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
-}
 
 function indexOfTerm(text: string, term: string): number {
   const wholeWord = /^[a-z\d ]+$/u.test(term);
@@ -91,13 +102,24 @@ function match(fields: SearchField[], terms: readonly string[], queryTerm: strin
 }
 
 function matchIntent(fields: SearchField[], { concept, term }: { concept: Concept; term: string }) {
-  return match(fields, concept.query, term, false, concept.topic) ?? match(fields, concept.related, term, true, concept.topic);
+  return match(fields, concept.direct ?? concept.query, term, false, concept.topic) ?? match(fields, concept.related, term, true, concept.topic);
 }
 
-const queryFiller = /(?:請推薦|可以推薦|有沒有|我想要?|希望可以|希望|請問|想找|想學|想做|相關的?|的課程?|課程|大學部|研究所|英文授課|英語授課|中文授課|清大|政大)|\b(?:i want to|learn|courses? about|courses? on)\b/gu;
+const queryFiller = /(?:相關的?|的課程?|大學部|研究所|英文授課|英語授課|中文授課|清大|政大)|\b(?:courses? about|courses? on)\b/gu;
 const englishConnectors = /^(?:and|for|from|in|of|on|or|the|to|with)$/u;
+const subjectSegmenter = new Intl.Segmenter("zh-Hant", { granularity: "word" });
+const requestWords = new Set([
+  "我 我們 我想 想 也想 要 先 試試 想要 想找 想學 請問 麻煩 幫我 推薦 能否 可以 可不可以 有沒有 哪裡 有哪些 什麼 這方面 不知道 想知道 學校 可以嗎 好嗎",
+  "下學期 這學期 平常 比較 特別 很有 有興趣 興趣 東西 最近 有關 關於 相關 適合 開始 一點 課 課程 課號 學期 大學 政大 清大 同學 老師 學 學點 修 選課 來說",
+  "i we would can could want wanted hoping have been pick up please help learn study take try find course courses class classes school semester interested about",
+].join(" ").split(" "));
+const languageTerms = new Map([
+  ["德文", "德語"], ["西班牙文", "西班牙語", "西文"], ["日文", "日語"], ["韓文", "韓語", "韓國語"],
+  ["法文", "法語"], ["俄文", "俄語"], ["義大利文", "義大利語"], ["葡萄牙文", "葡萄牙語"],
+  ["泰文", "泰語"], ["越南文", "越南語", "越語"], ["阿拉伯文", "阿拉伯語"], ["馬來文", "馬來語"],
+].flatMap((aliases) => aliases.map((term) => [term, aliases] as const)));
 const beginnerTerms = /(?:初學者|新手|從零開始|零基礎|沒有基礎|無基礎|入門|基礎課(?:程)?|\b(?:beginners?|intro(?:duction)? to|from scratch|no prior experience)\b)/gu;
-const introductoryTitle = /(?:入門|導論|概論|初階|基礎|\b(?:introduction|introductory|fundamentals|foundations|basics|beginner)\b)/u;
+const introductoryTitle = /(?:入門|導論|概論|初級|初階|基礎|\b(?:introduction|introductory|fundamentals|foundations|basic|basics|beginner|beginning|elementary)\b)/u;
 const advancedTitle = /(?:進階|高階|高等|專題研究|\b(?:advanced|graduate seminar)\b)/u;
 
 function beginnerScore(course: SearchCourse, titles: SearchField[], topicalTitle: boolean) {
@@ -111,12 +133,50 @@ function titleSubject(title: string) {
     .replace(/(?:導論|概論|入門|基礎|初階)$/u, "").trim();
 }
 
+function inferSubjects<T extends SearchCourse>(subject: string, index: ReturnType<typeof indexRecommendationCourses<T>>) {
+  if (!subject) return [];
+  const titles = index.flatMap(({ fields }) => fields.filter(({ source }) => source === "課名").map(({ normalized }) => normalized));
+  const matchesTitle = (term: string) => (languageTerms.get(term) ?? [term])
+    .some((alias) => titles.some((title) => indexOfTerm(title, alias) >= 0));
+  if (matchesTitle(subject)) return [subject];
+
+  const phrases: { term: string; start: number; end: number }[] = [];
+  let recentStarts: number[] = [];
+  for (const { segment, index: start, isWordLike } of subjectSegmenter.segment(subject)) {
+    if (!segment.trim()) continue;
+    if (!isWordLike || requestWords.has(segment) || englishConnectors.test(segment)) {
+      recentStarts = [];
+      continue;
+    }
+    const end = start + segment.length;
+    recentStarts.push(start);
+    if (recentStarts.length > 5) recentStarts.shift();
+    for (const start of recentStarts) {
+      const term = subject.slice(start, end);
+      if (term.length >= 2 && term.length <= 40) phrases.push({ term, start, end });
+    }
+  }
+
+  phrases.sort((a, b) => b.term.length - a.term.length || a.start - b.start);
+  const selected: typeof phrases = [];
+  const checked = new Set<string>();
+  for (const phrase of phrases) {
+    if (checked.has(phrase.term) || selected.some(({ start, end }) => phrase.start < end && phrase.end > start)) continue;
+    checked.add(phrase.term);
+    if (!matchesTitle(phrase.term)) continue;
+    selected.push(phrase);
+    if (selected.length === 2) break;
+  }
+  return selected.map(({ term }) => term);
+}
+
 export function recommendCourses<T extends SearchCourse>(
   input: string,
   index: ReturnType<typeof indexRecommendationCourses<T>>,
   offeringIds: readonly string[] = [],
 ) {
-  const query = normalize(input);
+  const literalQuery = normalize(input);
+  const query = courseSearchSubject(input);
   if (!query) return [];
   const code = query.replace(/[\s-]+/gu, "");
   const offeringMatches = new Set(offeringIds);
@@ -136,7 +196,9 @@ export function recommendCourses<T extends SearchCourse>(
   }, queryWithoutDifficulty);
   const fragments = remaining.replace(queryFiller, " ").split(/[\s、，。；！？,;!?]|(?:以及|而且|還有|和|與)/gu)
     .filter((term) => !englishConnectors.test(term));
-  const terms = [...new Set([query, core, ...fragments].map((term) => term.trim()))]
+  const inferred = intents.length ? [] : inferSubjects(core, index);
+  const aliases = [core, ...inferred].flatMap((term) => languageTerms.get(term) ?? []);
+  const terms = [...new Set([query, core, ...inferred, ...aliases, ...(inferred.length ? [] : fragments)].map((term) => term.trim()))]
     .filter((term) => term.length >= 2).slice(0, 10);
   const ranked = index.flatMap(({ course, fields }) => {
     const isCode = normalize(course.code).replace(/[\s-]+/gu, "") === code || offeringMatches.has(course.id);
@@ -156,12 +218,13 @@ export function recommendCourses<T extends SearchCourse>(
       if (sourceEvidence) evidence.push(sourceEvidence.evidence);
     }
     const titles = fields.filter(({ source }) => source === "課名");
-    const exactTitle = titles.some(({ normalized }) => normalized === query);
+    const exactTitle = titles.some(({ normalized }) => normalized === literalQuery || normalized === query || inferred.includes(normalized));
     const directTitleMatches = matched.filter(({ evidence }) => evidence.source === "課名" && !evidence.related);
     const topicalTitle = literal?.evidence.source === "課名" || directTitleMatches.length > 0;
     const focusedTitle = directTitleMatches.some(({ evidence }) => titles.some(({ normalized }) => titleSubject(normalized) === normalize(evidence.matchedTerm)));
+    const introductoryLanguage = aliases.length > 0 && topicalTitle && titles.some(({ normalized }) => introductoryTitle.test(normalized));
     const score = matched.reduce((total, part) => total + part.score + 3, 0) + (literal?.score ?? 0)
-      + (exactTitle ? 10 : focusedTitle ? 4 : 0) + (wantsBeginner ? beginnerScore(course, titles, topicalTitle) : 0);
+      + (exactTitle ? 10 : focusedTitle ? 4 : 0) + (wantsBeginner ? beginnerScore(course, titles, topicalTitle) : introductoryLanguage ? 2 : 0);
     return [{ course, score, evidence }];
   });
   return ranked.sort((left, right) => right.score - left.score

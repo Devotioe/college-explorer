@@ -1,11 +1,31 @@
-type Requirement = { title: string; code?: string; alternativeCode?: string; codePrefix?: string; semester?: number; recommendedYear?: number };
+import nccuUndergraduateCurricula from "../data/nccu-undergraduate-curricula.json" with { type: "json" };
+
+type Requirement = {
+  title: string;
+  code?: string;
+  alternativeCode?: string;
+  codePrefix?: string;
+  semester?: number;
+  recommendedYear?: number;
+  recommendedSemesters?: readonly number[];
+  semesterCount?: number;
+};
 export type Curriculum = {
   school: "NCCU" | "NTHU";
   department: string;
+  college?: string;
+  track?: string;
   year: number;
   source: string;
   required: readonly Requirement[];
   notes: readonly string[];
+};
+
+type PublishedCohort = {
+  years: readonly number[];
+  required: readonly Requirement[];
+  groupCount?: number;
+  dualDegree?: boolean;
 };
 
 const nthuRequired: Requirement[] = [
@@ -176,7 +196,7 @@ const nccuStatistics115: Requirement[] = [
   { title: "企業倫理與社會責任", code: "000361", recommendedYear: 3 },
 ];
 
-export const curricula: readonly Curriculum[] = [
+const existingCurricula: readonly Curriculum[] = [
   { school: "NTHU", department: "資訊工程學系", year: 115, source: "https://registra.site.nthu.edu.tw/var/file/211/1211/img/76/659336866.pdf", required: nthuRequired, notes: nthuCsNotes },
   { school: "NTHU", department: "資訊工程學系", year: 114, source: "https://registra.site.nthu.edu.tw/var/file/211/1211/img/76/846651128.pdf", required: nthuRequired, notes: nthuCsNotes },
   { school: "NTHU", department: "資訊工程學系", year: 113, source: "https://registra.site.nthu.edu.tw/var/file/211/1211/img/76/260991336.pdf", required: nthuRequired, notes: nthuCsNotes },
@@ -218,15 +238,33 @@ export const curricula: readonly Curriculum[] = [
   })),
 ];
 
+// The snapshot contains the rows marked 必修 in the university's published
+// undergraduate tables. Existing entries retain their department-specific sources.
+const importedCurricula = nccuUndergraduateCurricula.flatMap(({ department, college, track, cohorts }) =>
+  cohorts.flatMap(({ years, required, groupCount, dualDegree }: PublishedCohort) => years.map((year): Curriculum => ({
+    school: "NCCU", department, college, track, year, required, source: nccuRequirementTableUrl(String(year)),
+    notes: [
+      ...(dualDegree ? ["此學位學程的校方科目表適用於雙主修。"] : []),
+      ...(groupCount ? [`官方科目表另列 ${groupCount} 個群修類別，請查閱各群的選課條件。`] : []),
+      "開課單位、認列方式與其他畢業條件請對照官方必修表。",
+    ],
+  }))),
+);
+const existingCurriculumIds = new Set(existingCurricula.map(curriculumId));
+export const curricula: readonly Curriculum[] = [
+  ...existingCurricula,
+  ...importedCurricula.filter((curriculum) => !existingCurriculumIds.has(curriculumId(curriculum))),
+];
+
 export const nccuDepartmentMapsUrl = "https://cis.nccu.edu.tw/coursemap/Students/ProCourseMap.aspx";
 
 export function nccuRequirementTableUrl(year?: string | null) {
   const academicYear = year && /^\d{2,3}$/u.test(year) ? year : "115";
-  return `https://moltke.nccu.edu.tw/tsreqsub_SSO/reqsubmain.jsp?selyy=${academicYear}&colnum=1`;
+  return `https://moltke.nccu.edu.tw/tsreqsub_SSO/login.tsreqsub?selyy=${academicYear}`;
 }
 
-export function curriculumId({ school, department, year }: Curriculum) {
-  return `${school}-${department}-${year}`;
+export function curriculumId({ school, department, year, track }: Curriculum) {
+  return `${school}-${department}-${year}${track ? `-${track}` : ""}`;
 }
 
 function key(value: string) {
@@ -242,7 +280,7 @@ export function resolveCurriculum<T extends { school: string; code: string; titl
         || (curriculum.school === "NCCU" && code.slice(0, 6) === requirement.code);
       if (key(course.title) !== key(requirement.title)) return false;
       if (requirement.codePrefix) return code.startsWith(key(requirement.codePrefix));
-      return curriculum.school === "NTHU" || code.startsWith("703");
+      return curriculum.school === "NTHU" || (!curriculum.college && code.startsWith("703"));
     });
     const backupCode = requirement.alternativeCode && key(requirement.alternativeCode);
     const backup = backupCode ? courses.filter((course) => key(course.code) === backupCode) : [];

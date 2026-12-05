@@ -2,7 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { buildSemesterPlan, getCourseTranscriptStatuses } from "../lib/course-map";
-import { curricula, curriculumId, groupCurriculumRequirements, nccuDepartmentMapsUrl, nccuRequirementTableUrl } from "../lib/curricula";
+import { type Curriculum, curricula, groupCurriculumRequirements, nccuDepartmentMapsUrl, nccuRequirementTableUrl } from "../lib/curricula";
+import { classifyNccuCourse } from "../lib/nccu-study-profile";
 
 type RoadmapCourse = {
   id: string;
@@ -14,10 +15,31 @@ type RoadmapCourse = {
 };
 type TranscriptRows = Parameters<typeof getCourseTranscriptStatuses>[1];
 
-const nccuCurricula = curricula.filter(({ school }) => school === "NCCU").sort((left, right) =>
-  left.department.localeCompare(right.department, "zh-TW") || right.year - left.year,
-);
+function departmentLabel({ department, track }: Curriculum) {
+  return track ? `${department}（${track}）` : department;
+}
+
+const nccuCurricula = curricula.filter(({ school }) => school === "NCCU").sort((left, right) => right.year - left.year);
+const departmentChoices = new Map<string, Curriculum[]>();
+for (const curriculum of nccuCurricula) {
+  const label = departmentLabel(curriculum);
+  const options = departmentChoices.get(label) ?? [];
+  options.push(curriculum);
+  departmentChoices.set(label, options);
+}
+const colleges = new Map<string, string[]>();
+for (const label of [...departmentChoices.keys()].sort((left, right) => left.localeCompare(right, "zh-TW"))) {
+  const college = departmentChoices.get(label)?.find((curriculum) => curriculum.college)?.college
+    ?? classifyNccuCourse({ unit: label, code: "" })?.college ?? "其他系所";
+  const labels = colleges.get(college) ?? [];
+  labels.push(label);
+  colleges.set(college, labels);
+}
 const yearLabels = ["", "大一", "大二", "大三", "大四"];
+
+function semesterLabel(semester: number) {
+  return `${yearLabels[Math.ceil(semester / 2)]}${semester % 2 ? "上" : "下"}`;
+}
 
 export function CourseSemesterPlan<T extends RoadmapCourse>({ target, catalog, completedRows, openDetails, show }: {
   target: T;
@@ -64,11 +86,13 @@ export function DepartmentCoursePlan<T extends RoadmapCourse>({ catalog, complet
   admissionYear?: string | null;
   openDetails: (course: T) => void;
 }) {
-  const [selection, setSelection] = useState<string | null>(null);
-  const match = nccuCurricula.find(({ department, year }) =>
-    department === homeDepartment && year === Number(admissionYear));
-  const selectedId = selection ?? (match ? curriculumId(match) : "");
-  const selected = nccuCurricula.find((curriculum) => curriculumId(curriculum) === selectedId);
+  const [selection, setSelection] = useState<{ label: string; year: number | undefined } | null>(null);
+  const matches = nccuCurricula.filter(({ department, year }) => department === homeDepartment && year === Number(admissionYear));
+  const profileMatch = matches.length === 1 ? matches[0] : undefined;
+  const label = selection?.label ?? (profileMatch ? departmentLabel(profileMatch) : "");
+  const options = departmentChoices.get(label) ?? [];
+  const selected = options.find(({ year }) => year === (selection?.year ?? profileMatch?.year)) ?? options[0];
+  const officialYearUrl = nccuRequirementTableUrl(selected ? String(selected.year) : admissionYear);
   const groups = useMemo(() => selected ? groupCurriculumRequirements(selected, catalog) : [], [selected, catalog]);
   const statuses = useMemo(() => selected && completedRows ? getCourseTranscriptStatuses(catalog, completedRows) : undefined, [selected, catalog, completedRows]);
   return <section className="course-roadmap" aria-labelledby="department-roadmap-title">
@@ -77,26 +101,37 @@ export function DepartmentCoursePlan<T extends RoadmapCourse>({ catalog, complet
         <h2 id="department-roadmap-title">政大系所修課建議</h2>
         <p>依入學年度的系定必修表，查看各年級建議修習的課程。</p>
       </div>
-      <label>
-        <span>系所與入學年度</span>
-        <select value={selectedId} onChange={(event) => setSelection(event.target.value)}>
-          <option value="">選擇系所與入學年度</option>
-          {nccuCurricula.map((curriculum) => <option key={curriculumId(curriculum)} value={curriculumId(curriculum)}>
-            {curriculum.department} · {curriculum.year} 學年度
-          </option>)}
-        </select>
-      </label>
+      <div className="roadmap-selectors">
+        <label>
+          <span>系所或組別</span>
+          <select value={label} onChange={(event) => setSelection({ label: event.target.value, year: selected?.year ?? profileMatch?.year })}>
+            <option value="">選擇系所或組別</option>
+            {[...colleges].map(([college, labels]) => <optgroup key={college} label={college}>
+              {labels.map((name) => <option key={name} value={name}>{name}</option>)}
+            </optgroup>)}
+          </select>
+        </label>
+        <label>
+          <span>入學年度</span>
+          <select disabled={!selected} value={selected?.year ?? ""} onChange={(event) => setSelection({ label, year: Number(event.target.value) })}>
+            {!selected && <option value="">選擇入學年度</option>}
+            {options.map(({ year }) => <option key={year} value={year}>{year} 學年度</option>)}
+          </select>
+        </label>
+      </div>
     </div>
     {selected && <ol className="roadmap-stages">
       {groups.map(({ semester, year, entries }) => <li key={semester ? `semester-${semester}` : `year-${year}`} className="roadmap-stage">
-        <h3>{year ? `${yearLabels[year]}${semester ? semester % 2 ? "上" : "下" : ""}` : "學期未指定"}</h3>
+        <h3>{semester ? semesterLabel(semester) : year ? yearLabels[year] : "其他修課時段"}</h3>
         <ul>{[...entries].sort((first, second) =>
           Number(Boolean(first.course && statuses?.get(first.course.id) === "passed")) -
           Number(Boolean(second.course && statuses?.get(second.course.id) === "passed")),
-        ).map(({ title, course }) => {
+        ).map(({ title, course, semesterCount, recommendedSemesters }) => {
           const status = course && statuses?.get(course.id);
           return <li key={title} className="roadmap-course" data-complete={status === "passed"}>
             {course ? <button type="button" onClick={() => openDetails(course)}>{title}</button> : <strong>{title}</strong>}
+            {semesterCount && <span>共 {semesterCount} 學期</span>}
+            {recommendedSemesters && <span>建議修習 · {recommendedSemesters.map(semesterLabel).join("、")}</span>}
           </li>;
         })}</ul>
       </li>)}
@@ -106,9 +141,9 @@ export function DepartmentCoursePlan<T extends RoadmapCourse>({ catalog, complet
       <ul>{selected.notes.map((note) => <li key={note}>{note}</li>)}</ul>
     </details>}
     <div className="roadmap-sources">
-      {selected && <a href={selected.source} target="_blank" rel="noreferrer">查看本系官方資料</a>}
+      {selected && selected.source !== officialYearUrl && <a href={selected.source} target="_blank" rel="noreferrer">查看本系官方資料</a>}
       <a href={nccuDepartmentMapsUrl} target="_blank" rel="noreferrer">政大各系課程地圖</a>
-      <a href={nccuRequirementTableUrl(selected ? String(selected.year) : admissionYear)} target="_blank" rel="noreferrer">政大必修科目表</a>
+      <a href={officialYearUrl} target="_blank" rel="noreferrer">{selected ? `${selected.year} 學年度政大必修科目表` : "政大必修科目表"}</a>
     </div>
   </section>;
 }

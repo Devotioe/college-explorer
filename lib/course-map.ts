@@ -11,10 +11,14 @@ export type CourseMapBranch<T> = {
   topics?: string[];
 };
 
-export type CourseMapContinuation<T> = { course: T; reason: string } & (
-  { relation: "official"; requirements: string[]; notes: string[] }
-  | { relation: "extension" }
-);
+export type CourseMapContinuation<T> = {
+  course: T;
+  relation: "official" | "extension";
+  reason: string;
+  requirements: string[];
+  notes: string[];
+  match?: "sequence" | "topic";
+};
 
 type CourseStatus = CourseMapBranch<MapCourse>["status"];
 type Prerequisite = { title: string; duration: string; completion: string };
@@ -30,12 +34,28 @@ const nccuKoreanMinorPrerequisites = new Map([
   ["010923", new Map([["初級韓國語", "010122"], ["中級韓國語", "010123"]])],
 ]);
 
-const nccuDataStructuresCourses = new Set(["nccu-306013001", "nccu-703008001"]);
+// The accounting syllabus lists prerequisite titles shared by parallel offerings.
+// Link each sequence to its own course codes without treating them as cross-credit.
+const nccuAccountingSequences = [
+  { targets: new Set(["000327", "000335", "205867", "303019", "303021", "303022", "303033", "303890"]), first: "000323", second: "000327" },
+  { targets: new Set(["010110", "010120"]), first: "010100", second: "010110" },
+];
+
 const nccuDataStructuresExtensions = [
   { id: "nccu-701788001", reason: "延伸資料結構中的演算法效率分析，練習拆解問題、選擇合適的資料結構並實作解法。" },
   { id: "nccu-781008001", reason: "從組織程式中的資料延伸到設計關聯式資料庫，練習資料建模、SQL、索引與查詢最佳化。" },
   { id: "nccu-703045001", reason: "把程式設計、資料結構與演算法用在實際專案，從規劃開始做出可運作的系統。" },
 ];
+
+const extensionsByTarget = new Map([
+  ["nccu-306013001", nccuDataStructuresExtensions],
+  ["nccu-703008001", nccuDataStructuresExtensions],
+  ["nccu-302767001", [
+    { id: "nccu-307864001", reason: "把財報分析做成 Excel 模型，練習財務比率、情境與敏感度分析。" },
+    { id: "nccu-307033001", reason: "用企業個案把估值用在併購、融資與資本結構決策。" },
+    { id: "nccu-302768001", reason: "從讀財報與估值延伸到投信實務，了解投資策略與資產管理。" },
+  ]],
+]);
 
 function courseKey(value: string) {
   return value.normalize("NFKC").toLowerCase().replace(/\s+/gu, "").replace(/[‐‑–—−─]/gu, "-");
@@ -190,15 +210,42 @@ function departmentPrefix(course: MapCourse) {
 function resolvePrerequisite<T extends MapCourse>(target: T, titleKey: string, candidates: T[]) {
   const targetCode = codeKey(target.code);
   const eligible = candidates.filter((course) => course.id !== target.id && codeKey(course.code) !== targetCode);
-  const minorSubject = target.school === "NCCU" ? nccuKoreanMinorPrerequisites.get(subjectCode(targetCode))?.get(titleKey) : undefined;
-  if (minorSubject) {
-    const matches = eligible.filter(({ code }) => subjectCode(codeKey(code)) === minorSubject);
-    return matches.length === 1 ? matches[0] : undefined;
+  if (target.school === "NCCU") {
+    const targetSubject = subjectCode(targetCode);
+    const accounting = nccuAccountingSequences.find(({ targets }) => targets.has(targetSubject));
+    const accountingSubject = titleKey === "中級會計學(一)" ? accounting?.first : titleKey === "中級會計學(二)" ? accounting?.second : undefined;
+    const sequenceSubject = nccuKoreanMinorPrerequisites.get(targetSubject)?.get(titleKey) ?? accountingSubject;
+    if (sequenceSubject) {
+      const matches = eligible.filter(({ code }) => subjectCode(codeKey(code)) === sequenceSubject);
+      return matches.length === 1 ? matches[0] : undefined;
+    }
   }
   const prefix = departmentPrefix(target);
   const sameDepartment = prefix ? eligible.filter((course) => departmentPrefix(course) === prefix) : [];
   const preferred = sameDepartment.length ? sameDepartment : eligible;
   return preferred.length === 1 ? preferred[0] : undefined;
+}
+
+function matchingPrerequisiteGroups<T extends MapCourse>(target: T, previous: T, sameTitle: T[], groups: Prerequisite[][]) {
+  const title = courseKey(previous.title);
+  const matching = groups.filter((group) => group.some((item) => courseKey(item.title) === title));
+  return matching.length && resolvePrerequisite(target, title, sameTitle)?.id === previous.id ? matching : [];
+}
+
+export function getDirectCoursePrerequisite<T extends MapCourse>(target: T, previous: T, catalog: readonly T[]) {
+  if (target.school !== previous.school || target.id === previous.id) return undefined;
+  const title = courseKey(previous.title);
+  const candidates = catalog.filter((course) => course.school === target.school && courseKey(course.title) === title);
+  const sameTitle = [...new Map([...candidates, previous].map((course) => [course.id, course])).values()];
+  const { groups, audience } = courseRequirements(target);
+  const matching = matchingPrerequisiteGroups(target, previous, sameTitle, groups);
+  if (!matching.length) return undefined;
+  return {
+    alternative: matching.every((group) => group.length > 1),
+    conditions: [...new Set(matching.flatMap((group) => group.filter((item) => courseKey(item.title) === title)
+      .map(({ duration, completion }) => `${duration}・${completion}`)))],
+    audience,
+  };
 }
 
 function satisfiesRequirement(requirement: Prerequisite, status?: CourseStatus) {
@@ -270,7 +317,21 @@ export function buildCourseMapBranches<T extends MapCourse>(
   return shown.map(({ course, status, topics }) => ({ key: `related-${course.id}`, requirement: course.title, courses: [course], status, relation: "related", topics }));
 }
 
-export function buildCourseMapContinuations<T extends MapCourse>(selected: T, catalog: readonly T[]): CourseMapContinuation<T>[] {
+function formatContinuationRequirements(groups: Prerequisite[][]) {
+  return groups.map((group) => group.map(({ title, duration, completion }) => `${title}（${duration}・${completion}）`).join(" 或 "));
+}
+
+function courseExtension<T extends MapCourse>(course: T, reason: string, match?: CourseMapContinuation<T>["match"]): CourseMapContinuation<T> {
+  return {
+    course, relation: "extension", reason, match,
+    requirements: formatContinuationRequirements(courseRequirements(course).groups),
+    notes: getCourseRequirementNotes(course),
+  };
+}
+
+export function buildCourseMapContinuations<T extends MapCourse>(
+  selected: T, catalog: readonly T[], catalogSuggestions: readonly (readonly string[])[] = [],
+): CourseMapContinuation<T>[] {
   const sameSchool = new Map(catalog.filter((course) => course.school === selected.school).map((course) => [course.id, course]));
   sameSchool.set(selected.id, selected);
   const selectedTitle = courseKey(selected.title);
@@ -280,25 +341,38 @@ export function buildCourseMapContinuations<T extends MapCourse>(selected: T, ca
   for (const course of sameSchool.values()) {
     if (course.id === selected.id || codeKey(course.code) === codeKey(selected.code)) continue;
     const { groups } = courseRequirements(course);
-    const matching = groups.filter((group) => group.some(({ title }) => courseKey(title) === selectedTitle));
-    if (!matching.length || resolvePrerequisite(course, selectedTitle, sameTitle)?.id !== selected.id) continue;
+    const matching = matchingPrerequisiteGroups(course, selected, sameTitle, groups);
+    if (!matching.length) continue;
 
     official.push({
       course, relation: "official",
       reason: matching.some((group) => group.length === 1) ? `校方把「${selected.title}」列為先修。` : `「${selected.title}」是校方列出的擇一先修選項。`,
-      requirements: groups.map((group) => group.map(({ title, duration, completion }) => `${title}（${duration}・${completion}）`).join(" 或 ")),
+      requirements: formatContinuationRequirements(groups),
       notes: getCourseRequirementNotes(course),
     });
   }
 
   official.sort((a, b) => a.course.title.localeCompare(b.course.title, "zh-Hant") || a.course.id.localeCompare(b.course.id, "en"));
-  if (!nccuDataStructuresCourses.has(selected.id)) return official;
-
   const officialIds = new Set(official.map(({ course }) => course.id));
-  const extensions = nccuDataStructuresExtensions.flatMap(({ id, reason }): CourseMapContinuation<T>[] => {
+  const extensions = (extensionsByTarget.get(selected.id) ?? []).flatMap(({ id, reason }) => {
     const course = sameSchool.get(id);
-    return course && !officialIds.has(id) ? [{ course, relation: "extension", reason }] : [];
+    return course && !officialIds.has(id) ? [courseExtension(course, reason)] : [];
   });
+
+  if (catalogSuggestions.length && extensions.length < 3) {
+    const byId = new Map(catalog.map((course) => [course.id, course]));
+    const shown = new Set([selectedTitle, ...[...official, ...extensions].map(({ course }) => courseKey(course.title))]);
+    for (const [id, match, ...topics] of catalogSuggestions) {
+      const course = byId.get(id);
+      if (!course || course.id === selected.id || shown.has(courseKey(course.title))) continue;
+      if (match !== "sequence" && (match !== "topic" || !topics.length)) continue;
+      const reason = match === "sequence" ? "課名顯示這是同系列的下一門課。"
+        : `兩門課的課名或大綱都提到「${topics.join("、")}」，可以接著探索這些內容。`;
+      extensions.push(courseExtension(course, reason, match));
+      shown.add(courseKey(course.title));
+      if (extensions.length === 3) break;
+    }
+  }
   return [...official, ...extensions];
 }
 

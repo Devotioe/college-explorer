@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import accountingSupplements from "../data/nccu-accounting-course-supplements.json" with { type: "json" };
 
 const inputPath = process.argv[2] ?? "data/nccu_courses/nccu_course_history.csv";
 const outputPath = process.argv[3] ?? "data/nccu-course-index.json";
@@ -42,6 +43,15 @@ const details = rows.map((row) => ({
   syllabusSource: row["大綱來源(最新學年/上)"],
   syllabusUrl: row["查詢網址"],
 }));
+const byCode = new Map(details.map((item) => [item.code, item]));
+for (const [code, supplement] of Object.entries(accountingSupplements)) {
+  const existing = byCode.get(code);
+  // A newer official offering supplies its own prerequisites and syllabus.
+  const verifiedTerm = /\/teaschm\/(\d{3})([12])\//u.exec(supplement.syllabusUrl);
+  if (verifiedTerm && (existing?.offeredTerms[0] ?? "") > `${verifiedTerm[1]}-${verifiedTerm[2]}`) continue;
+  if (existing) Object.assign(existing, supplement);
+  else if (supplement.title) details.push({ code, ...supplement, source: supplement.syllabusUrl });
+}
 const index = details.map((item) => ({
   code: item.code,
   title: item.title,

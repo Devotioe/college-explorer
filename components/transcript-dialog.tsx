@@ -1,16 +1,25 @@
 "use client";
 
 import { ArrowLeft, Check, FileText, History, LoaderCircle, ScanLine, ShieldCheck, Trash2, UploadCloud, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { nccuRequirementTableUrl } from "../lib/curricula";
 import { classifyNccuCourse, nccuDepartments } from "../lib/nccu-study-profile";
 import {
-  assignTranscriptSemester, confirmedTranscriptRows, editSemesterGrade, groupTranscriptForReview, semesterLabels, transcriptCreditCheck, transcriptFileNameLimit,
+  assignTranscriptSemester, confirmedTranscriptRows, editSemesterGrade, groupTranscriptForReview, normalizeTranscriptAcademicYear,
+  semesterLabels, transcriptCreditCheck, transcriptFileNameLimit, transcriptReviewFieldErrors,
   type Semester, type TranscriptHistory, type TranscriptLibrary, type TranscriptReviewRow, type TranscriptRow, type TranscriptSemesterSummary,
 } from "../lib/transcript-review";
 
 type Draft = { fileName: string; fileType: string; courses: TranscriptReviewRow[]; warnings: string[]; originalUrl?: string;
   homeDepartment: string; admissionYear: string; summaries: TranscriptSemesterSummary[] };
+
+function fieldValidation(id: string, error?: string) {
+  return { "aria-invalid": error ? true : undefined, "aria-describedby": error ? id : undefined };
+}
+
+function FieldError({ id, error }: { id: string; error?: string }) {
+  return error ? <small id={id} className="transcript-field-error">{error}</small> : null;
+}
 
 function SemesterSummaryTable({ draft }: { draft: Draft }) {
   const entries = draft.summaries.map((summary) => ({ ...summary, check: transcriptCreditCheck(draft.courses, summary) }));
@@ -34,6 +43,10 @@ function SemesterField({ row, semester, position, homeDepartment, update }: {
   row: TranscriptReviewRow; semester: Semester; position: number; homeDepartment: string; update: (row: TranscriptReviewRow) => void;
 }) {
   const grade = row.semesters[semester];
+  const creditsErrorId = useId();
+  const credits = grade?.credits;
+  const creditsError = typeof credits === "number" && (!Number.isFinite(credits) || credits < 0 || credits > 20 || credits % 0.5 !== 0)
+    ? "學分須介於 0 到 20，每 0.5 學分為一級距。" : undefined;
   const label = semesterLabels[semester];
   const own = ({ code, department, confidence }: { code: string; department: string; confidence: number }) => homeDepartment
     && confidence >= .9 && classifyNccuCourse({ code, unit: department })?.department === homeDepartment;
@@ -43,17 +56,20 @@ function SemesterField({ row, semester, position, homeDepartment, update }: {
     <input aria-label={`第 ${position} 列${label}成績`} placeholder={grade?.requiresOcrReview ? "待核對" : "—"} maxLength={20} value={grade?.gradeRaw ?? ""}
       onChange={(event) => update(editSemesterGrade(row, semester, { gradeRaw: event.target.value }))} />
     {grade?.requiresOcrReview && grade.gradeRaw && <small className="transcript-term-warning">待核對</small>}
-    <details className="transcript-grade-details">
+    <details className="transcript-grade-details" open={creditsError ? true : undefined}>
       <summary>{label}課號與學分</summary>
       <label>課號
         <input aria-label={`第 ${position} 列${label}課號`} placeholder="可留空" maxLength={40} value={grade?.courseCode ?? ""}
           onChange={(event) => update(editSemesterGrade(row, semester, { courseCode: event.target.value }))} />
       </label>
       <label>學分
-        <input aria-label={`第 ${position} 列${label}學分`} type="number" min="0" max="20" step="0.5" value={grade?.credits ?? ""}
+        <input aria-label={`第 ${position} 列${label}學分`} {...fieldValidation(creditsErrorId, creditsError)}
+          type="number" min="0" max="20" step="0.5" value={credits ?? ""}
+          onInvalid={(event) => { const details = event.currentTarget.closest("details"); if (details) details.open = true; }}
           onChange={(event) => update(editSemesterGrade(row, semester, {
             credits: event.target.value === "" ? null : event.target.valueAsNumber,
           }))} />
+        <FieldError id={creditsErrorId} error={creditsError} />
       </label>
       {!!grade?.candidates?.length && <label>課程建議
         <select aria-label={`第 ${position} 列${label}課程建議`} value={grade.candidates.some(({ code }) => code === grade.courseCode) ? grade.courseCode : ""}
@@ -90,9 +106,13 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
   const activeId = library?.activeTranscript?.id;
   const historyStatus = libraryError ?? (!library ? "正在讀取紀錄…" : history.length ? "" : "尚無成績單紀錄。");
   const originalUrl = draft?.originalUrl;
-  const pendingYears = draft?.courses.filter((row) => !row.year).length ?? 0;
-  const pendingNames = draft?.courses.filter((row) => !row.courseName.trim()
-    && (row.unassigned || Object.keys(row.semesters).length > 0)).length ?? 0;
+  const rowErrors = draft?.courses.map(transcriptReviewFieldErrors) ?? [];
+  const pendingYears = rowErrors.filter(({ year }) => year).length;
+  const pendingNames = rowErrors.filter(({ courseName }) => courseName).length;
+  const admissionYearId = useId();
+  const admissionYear = draft?.admissionYear.trim();
+  const admissionYearError = admissionYear && !normalizeTranscriptAcademicYear(admissionYear)
+    ? "請填寫有效的入學學年度，例如 114。" : undefined;
 
   useEffect(() => {
     if (originalUrl) return () => URL.revokeObjectURL(originalUrl);
@@ -162,12 +182,15 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
     }
   }
 
-  async function saveRows(event: React.FormEvent) {
+  async function saveRows(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!draft || processing) return;
     const validated = confirmedTranscriptRows(draft.courses);
-    if ("error" in validated) {
-      setStatus(validated.error);
+    if (admissionYearError || "error" in validated) {
+      setStatus(admissionYearError ?? ("error" in validated ? validated.error : ""));
+      const firstInvalid = event.currentTarget.querySelector<HTMLElement>("[aria-invalid='true']");
+      firstInvalid?.scrollIntoView({ block: "center", inline: "nearest" });
+      firstInvalid?.focus({ preventScroll: true });
       return;
     }
     setProcessing(true);
@@ -223,8 +246,13 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
               </select>
             </label>
             <label className="transcript-context-field">入學學年度（選填）
-              <input inputMode="numeric" maxLength={4} placeholder="例如 110" value={draft.admissionYear}
-                onChange={(event) => setDraft({ ...draft, admissionYear: event.target.value })} />
+              <input aria-label="入學學年度（選填）" {...fieldValidation(admissionYearId, admissionYearError)} inputMode="numeric" maxLength={4}
+                placeholder="例如 110" value={draft.admissionYear}
+                onChange={(event) => {
+                  setDraft({ ...draft, admissionYear: event.target.value });
+                  setStatus("");
+                }} />
+              <FieldError id={admissionYearId} error={admissionYearError} />
             </label>
             <a className="secondary-action" href={nccuRequirementTableUrl(draft.admissionYear)} target="_blank" rel="noreferrer">政大必修科目表</a>
           </div>
@@ -240,17 +268,25 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
               </tr></thead>
               <tbody>{draft.courses.map((row, index) => {
                 const position = index + 1;
+                const errors = rowErrors[index];
+                const yearErrorId = `transcript-year-error-${row.id}`;
+                const nameErrorId = `transcript-name-error-${row.id}`;
+                const semesterErrorId = `transcript-semester-error-${row.id}`;
                 const update = (next: TranscriptReviewRow) => editCourses((courses) => courses.map((item) => item.id === row.id ? next : item));
                 return <tr key={row.id}>
                   <td className="transcript-review-year">
                     <span className="transcript-mobile-label" aria-hidden="true">學年度</span>
-                    <input aria-label={`第 ${position} 列學年度`} inputMode="numeric" maxLength={4} placeholder="待核對" value={row.year}
+                    <input aria-label={`第 ${position} 列學年度`} {...fieldValidation(yearErrorId, errors.year)}
+                      inputMode="numeric" maxLength={4} placeholder="待核對" value={row.year}
                       onChange={(event) => update({ ...row, year: event.target.value })} />
+                    <FieldError id={yearErrorId} error={errors.year} />
                   </td>
                   <td className="transcript-review-name">
                     <span className="transcript-mobile-label" aria-hidden="true">科目</span>
-                    <input aria-label={`第 ${position} 列科目`} maxLength={160} placeholder={originalUrl ? "課名待核對" : "科目名稱"} value={row.courseName}
+                    <input aria-label={`第 ${position} 列科目`} {...fieldValidation(nameErrorId, errors.courseName)}
+                      maxLength={160} placeholder={originalUrl ? "課名待核對" : "科目名稱"} value={row.courseName}
                       onChange={(event) => update({ ...row, courseName: event.target.value, requiresTitleReview: undefined })} />
+                    <FieldError id={nameErrorId} error={errors.courseName} />
                     {row.ocrCourseName ? <small className="transcript-term-warning">
                       {row.requiresTitleReview && "課程庫配對，請核對。"}OCR 原文「{row.ocrCourseName}」
                     </small> : row.requiresTitleReview && row.courseName && <small className="transcript-term-warning">課名待核對</small>}
@@ -260,13 +296,15 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
                   <td className="transcript-review-other">
                     {row.unassigned ? <label className="transcript-term-warning">
                       未判定學期・{row.unassigned.gradeRaw || "成績空白"}
-                      <select aria-label={`第 ${position} 列指定學期`} value="" onChange={(event) => {
+                      <select aria-label={`第 ${position} 列指定學期`} {...fieldValidation(semesterErrorId, errors.semester)}
+                        value="" onChange={(event) => {
                         const semester = event.target.value as Semester;
                         if (semester) update(assignTranscriptSemester(row, semester));
                       }}>
                         <option value="">請指定學期</option>
                         {(["1", "2", "3"] as const).map((term) => <option key={term} value={term}>{semesterLabels[term]}</option>)}
                       </select>
+                      <FieldError id={semesterErrorId} error={errors.semester} />
                     </label> : row.semesters["3"] && <SemesterField row={row} semester="3" position={position} homeDepartment={draft.homeDepartment} update={update} />}
                   </td>
                   <td className="transcript-review-remove">

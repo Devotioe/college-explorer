@@ -20,6 +20,7 @@ export type NccuOffering = {
   semester: string;
   teacher: string;
   schedule: string | null;
+  slots?: string;
   language: string;
   sourceUrl: string;
   title?: string;
@@ -49,7 +50,7 @@ export function formatNccuSchedule(slots: string) {
 
 export function getNccuOfferings(courseId: string): NccuOffering[] {
   return (offerings.get(courseId) ?? []).map(([semester, code, teacher, slots, language, sourceUrl, title]) => ({
-    semester, code, teacher, schedule: formatNccuSchedule(slots), language, sourceUrl, title,
+    semester, code, teacher, schedule: formatNccuSchedule(slots), slots, language, sourceUrl, title,
   }));
 }
 

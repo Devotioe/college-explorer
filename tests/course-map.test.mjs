@@ -1,12 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildCourseMapBranches, buildCourseMapContinuations, buildSemesterPlan, getCourseRequirementNotes } from "../lib/course-map.ts";
+import continuations from "../data/course-continuations.json" with { type: "json" };
+import seed from "../data/course-seed.json" with { type: "json" };
+import { buildCourseMapBranches, buildCourseMapContinuations, buildSemesterPlan, getCourseRequirementNotes, getDirectCoursePrerequisite } from "../lib/course-map.ts";
 
 const course = (code, title, properties = {}) => ({
   id: `nccu-${code}`, school: "NCCU", code, title, level: "大學部", domains: [], ...properties,
 });
 const transcript = (courseCode, courseName, gradeRaw, term = "114-1") => ({ courseCode, courseName, gradeRaw, term });
 const sharedDomains = (left, right) => left.domains.filter((domain) => right.domains.includes(domain));
+
+test("compares prerequisite order and keeps an optional prerequisite distinct from a required one", () => {
+  const base = course("308003011", "民法概要");
+  const other = course("308014001", "民法（一）");
+  const followUp = course("308041001", "保險契約法", { level: "研究所",
+    prerequisites: "[民法概要(單學期)(修習且及格) 或 民法（一）(單學期)(有修即可)]" });
+  const unrelated = course("791023001", "工業物聯網與營運技術安全", { level: "研究所", prerequisites: "無先修設定" });
+  const catalog = [base, other, followUp, unrelated];
+  assert.deepEqual(getDirectCoursePrerequisite(followUp, base, catalog), {
+    alternative: true, conditions: ["單學期・修習且及格"], audience: undefined,
+  });
+  assert.equal(getDirectCoursePrerequisite(base, followUp, catalog), undefined);
+  assert.equal(getDirectCoursePrerequisite(unrelated, base, catalog), undefined);
+});
 
 test("uses recommended semesters and returns only the official prerequisite links used by the plan", () => {
   const base = course("308003011", "民法概要");
@@ -61,6 +77,52 @@ test("uses reviewed syllabus extensions for NCCU data structures and prefers an 
   assert.deepEqual(buildCourseMapContinuations(broadTopic, [base, algorithms, databases]), []);
 });
 
+test("shows all three reviewed valuation extensions with their own prerequisites", () => {
+  const catalog = seed.records.map(({ course }) => ({ ...course, title: course.titleZh }));
+  const valuation = catalog.find(({ id }) => id === "nccu-302767001");
+  const results = buildCourseMapContinuations(valuation, catalog);
+
+  assert.deepEqual(results.map(({ course, relation, requirements }) => [course.code, relation, requirements]), [
+    ["307864001", "extension", ["財務管理（單學期・修習且及格）"]],
+    ["307033001", "extension", ["進階財務管理（單學期・修習且及格）"]],
+    ["302768001", "extension", []],
+  ]);
+  assert.equal(results[2].course.prerequisites, "無先修設定");
+});
+
+test("adds catalog suggestions after official and reviewed courses without duplicating a title", () => {
+  const base = course("306013001", "資料結構");
+  const official = course("308085001", "演算法專題", { prerequisites: "[資料結構(單學期)(修習且及格)]" });
+  const reviewed = course("701788001", "演算法");
+  const duplicate = course("703011001", official.title);
+  const suggestion = { ...course("demo", "資料結構與演算法"), id: "nthu-demo", school: "NTHU" };
+  const results = buildCourseMapContinuations(base, [base, official, reviewed, duplicate, suggestion], [
+    [official.id, "topic", "資料結構"], [duplicate.id, "topic", "演算法"], [reviewed.id, "topic", "演算法"],
+    [suggestion.id, "topic", "資料結構"], ["nccu-missing", "sequence"],
+  ]);
+  assert.deepEqual(results.map(({ course, relation, match }) => [course.id, relation, match]), [
+    [official.id, "official", undefined], [reviewed.id, "extension", undefined], [suggestion.id, "extension", "topic"],
+  ]);
+  assert.match(results[2].reason, /資料結構/u);
+});
+
+test("the generated recommendations refer to distinct courses from both schools in the catalog", () => {
+  const byId = new Map(seed.records.map(({ course }) => [course.id, course]));
+  const coverage = new Set();
+  for (const [id, suggestions] of Object.entries(continuations)) {
+    const target = byId.get(id);
+    assert.ok(target, id);
+    coverage.add(target.school);
+    assert.equal(new Set(suggestions.map(([candidate]) => candidate)).size, suggestions.length, id);
+    for (const [candidate, match, ...terms] of suggestions) {
+      assert.notEqual(candidate, id);
+      assert.equal(byId.get(candidate)?.level, target.level, candidate);
+      assert.ok(match === "sequence" ? terms.length === 0 : match === "topic" && terms.every(Boolean) && terms.length > 0, candidate);
+    }
+  }
+  assert.deepEqual(coverage, new Set(["NCCU", "NTHU"]));
+});
+
 test("resolves the Korean minor sequence separately from same-title major courses", () => {
   const beginner = course("010122001", "初級韓國語");
   const intermediate = course("010123001", "中級韓國語", { prerequisites: "[初級韓國語(單學期)(修習且及格)]" });
@@ -76,6 +138,30 @@ test("resolves the Korean minor sequence separately from same-title major course
   assert.deepEqual(buildCourseMapContinuations(majorIntermediate, catalog).map(({ course }) => course), [majorAdvanced]);
   assert.deepEqual(buildSemesterPlan([advanced], catalog, []).semesters.flatMap(([, items]) => items.map(({ course }) => course)),
     [beginner, intermediate, advanced]);
+});
+
+test("links the verified NCCU accounting sequences and their later courses from the catalog", () => {
+  const catalog = seed.records.filter(({ course }) => course.school === "NCCU")
+    .map(({ course }) => ({ ...course, title: course.titleZh }));
+  const byCode = new Map(catalog.map((course) => [course.code, course]));
+  const prerequisites = (code) => buildCourseMapBranches(byCode.get(code), catalog, [], () => [])
+    .flatMap(({ courses }) => courses.map(({ code }) => code));
+  const continuations = (code) => buildCourseMapContinuations(byCode.get(code), catalog)
+    .filter(({ relation }) => relation === "official").map(({ course }) => course.code);
+
+  assert.deepEqual(prerequisites("000323011"), ["000314011", "000318011"]);
+  assert.equal(continuations("000323011")[0], "000327011");
+  assert.ok(!continuations("000323011").includes("010110001"));
+  assert.deepEqual(continuations("010100001"), ["010110001", "010120001"]);
+  assert.ok(prerequisites("010110001").includes("010100001"));
+  for (const code of ["000335011", "303019001", "303021001", "303033001"]) {
+    assert.ok(continuations("000327011").includes(code), code);
+    assert.ok(prerequisites(code).includes("000327011"), code);
+  }
+
+  const plan = buildSemesterPlan([byCode.get("303019001")], catalog, []);
+  assert.deepEqual(plan.semesters.flatMap(([, entries]) => entries.map(({ course }) => course.code)),
+    ["000314011", "000318011", "000323011", "000327011", "303019001"]);
 });
 
 test("parses NCCU's insurance contract law requirements as AND groups with alternatives", () => {

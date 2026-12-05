@@ -1,0 +1,80 @@
+{
+  "000318011": {
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)]",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1151/schmPrv.jsp-yy=115&smt=1&num=000318&gop=01&s=1.html"
+  },
+  "000323011": {
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)] 及 [ 初級會計學（二）(單學期)(修習且及格)]",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1151/schmPrv.jsp-yy=115&smt=1&num=000323&gop=01&s=1.html"
+  },
+  "000327011": {
+    "title": "中級會計學（二）",
+    "titleEn": "Intermediate Accounting (II)",
+    "credits": 3,
+    "department": "會計系",
+    "language": "中文/Mandarin",
+    "requirement": "必/Required",
+    "offeredTerms": ["114-2", "113-2", "112-2", "111-2"],
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)] 及 [ 中級會計學（一）(單學期)(修習且及格)] 及 [ 初級會計學（二）(單學期)(修習且及格)]",
+    "teachers": "潘健民",
+    "description": "延續中級會計學（一），依國際財務報導準則練習會計處理與財務報表表達。",
+    "syllabusSource": "114-2｜000327011（潘健民）",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1142/schmPrv.jsp-yy=114&smt=2&num=000327&gop=01&s=1.html"
+  },
+  "000335011": {
+    "title": "中級會計學（三）",
+    "titleEn": "Intermediate Accounting (III)",
+    "credits": 3,
+    "department": "會計系",
+    "language": "中文/Mandarin",
+    "requirement": "必/Required",
+    "offeredTerms": ["114-2", "114-1", "113-2", "112-2", "112-1", "111-2", "111-1"],
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)] 及 [ 初級會計學（二）(單學期)(修習且及格)] 及 [ 中級會計學（一）(單學期)(修習且及格)] 及 [ 中級會計學（二）(單學期)(修習且及格)]",
+    "teachers": "金成隆",
+    "description": "承接中級會計學（一）、（二），深化財務會計處理與財務報表表達。",
+    "syllabusSource": "114-2｜000335011（金成隆）",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1142/schmPrv.jsp-yy=114&smt=2&num=000335&gop=01&s=1.html"
+  },
+  "010110001": {
+    "title": "中級會計學（二）",
+    "titleEn": "Intermediate Accounting (II)",
+    "credits": 3,
+    "department": "會計系",
+    "language": "中文/Mandarin",
+    "requirement": "必/Required",
+    "offeredTerms": ["114-2", "113-2", "112-2", "111-2"],
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)] 及 [ 初級會計學（二）(單學期)(修習且及格)] 及 [ 中級會計學（一）(單學期)(修習且及格)]",
+    "teachers": "陳錦烽",
+    "description": "延續中級會計學（一），研讀財務會計的認列、衡量及報表表達，理解各項處理的理論基礎。",
+    "syllabusSource": "114-2｜010110001（陳錦烽）",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1142/schmPrv.jsp-yy=114&smt=2&num=010110&gop=00&s=1.html"
+  },
+  "303019001": {
+    "title": "財務報表分析",
+    "titleEn": "Financial Statement Analysis",
+    "credits": 3,
+    "department": "會計四甲",
+    "language": "中文/Mandarin",
+    "requirement": "必/Required",
+    "offeredTerms": ["114-2", "113-2", "112-2", "112-1", "111-2", "111-1"],
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)] 及 [ 初級會計學（二）(單學期)(修習且及格)] 及 [ 中級會計學（一）(單學期)(修習且及格)] 及 [ 中級會計學（二）(單學期)(修習且及格)]",
+    "teachers": "陳宇紳",
+    "description": "運用財務報表分析企業的財務狀況與經營績效。",
+    "syllabusSource": "114-2｜303019001（陳宇紳）",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1142/schmPrv.jsp-yy=114&smt=2&num=303019&gop=00&s=1.html"
+  },
+  "303021001": {
+    "title": "審計學（一）",
+    "titleEn": "Auditing (I)",
+    "credits": 3,
+    "department": "會計三甲",
+    "language": "中文/Mandarin",
+    "requirement": "必/Required",
+    "offeredTerms": ["114-2", "113-2", "112-2", "111-2"],
+    "prerequisites": "[ 初級會計學（一）(單學期)(修習且及格)] 及 [ 初級會計學（二）(單學期)(修習且及格)] 及 [ 中級會計學（一）(單學期)(修習且及格)] 及 [ 中級會計學（二）(單學期)(修習且及格)]",
+    "teachers": "張祐慈",
+    "description": "介紹財務報表審計，包括查核規劃、內部控制及蒐集查核證據。",
+    "syllabusSource": "114-2｜303021001（張祐慈）",
+    "syllabusUrl": "https://newdoc.nccu.edu.tw/teaschm/1142/schmPrv.jsp-yy=114&smt=2&num=303021&gop=00&s=1.html"
+  }
+}
