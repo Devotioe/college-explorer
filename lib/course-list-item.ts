@@ -1,5 +1,5 @@
 import courseContinuations from "../data/course-continuations.json";
-import { getCoursePrerequisites } from "./course-detail-text";
+import { getCoursePrerequisites, getReviewedEnglishDescription } from "./course-detail-text";
 import { getLatestNccuOfferingTerm, getNccuOfferingCodes } from "./nccu-offerings";
 
 export type CourseListItem = {
@@ -18,6 +18,7 @@ export type CourseListItem = {
   semester?: string | null;
   capacity?: number | null;
   description?: string | null;
+  englishSummary?: string;
   objectives?: string | null;
   prerequisites?: string | null;
   offeringCodes?: string[];
@@ -36,6 +37,7 @@ export function withCourseListDetails(course: CourseListItem): CourseListItem {
   const offeringCodes = getNccuOfferingCodes(course.id);
   return {
     ...course,
+    englishSummary: getReviewedEnglishDescription(course.id, course.description),
     prerequisites: getCoursePrerequisites(course.id, course.prerequisites),
     continuationSuggestions: continuations[course.id],
     ...(offeringCodes.length ? { offeringCodes, latestOfferingTerm: getLatestNccuOfferingTerm(course.id) } : {}),

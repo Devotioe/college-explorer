@@ -34,7 +34,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { CourseComparison, type ComparisonSlots } from "../components/course-comparison";
 import { CoursePlan, CoursePlanPicker } from "../components/course-plan";
 import { CourseSemesterPlan, DepartmentCoursePlan } from "../components/course-roadmap";
@@ -276,7 +276,7 @@ function apiCourseToCourse(item: CourseListItem): Course {
     time: item.schedule || "時間待確認",
     teacher: item.teacher || "教師待確認",
     tags,
-    summary: item.description?.trim() || `${item.titleEn || title}，${item.department}於 ${item.semester || "歷年"} 學期開設。`,
+    summary: item.englishSummary || item.description?.trim() || `${item.titleEn || title}，${item.department}於 ${item.semester || "歷年"} 學期開設。`,
     prerequisites: item.prerequisites ?? undefined,
     continuationSuggestions: item.continuationSuggestions,
     semester: item.semester ?? undefined,
@@ -713,6 +713,8 @@ type CourseApiDetail = {
   objectives: string;
   descriptionPoints: string[];
   objectivePoints: string[];
+  descriptionLanguage?: string;
+  objectiveLanguage?: string;
   prerequisites: string;
   offeredTerms: string[];
   offerings?: NccuOffering[];
@@ -725,18 +727,18 @@ type CourseApiDetail = {
   teacherReviews?: TeacherReviewGroup[];
 };
 
-function CourseTextSection({ title, points, original, originalLabel }: {
-  title: string; points: string[]; original: string; originalLabel: string;
+function CourseTextSection({ title, points, original, originalLabel, language }: {
+  title: string; points: string[]; original: string; originalLabel: string; language?: string;
 }) {
   const showOriginal = original.trim() && (points.length !== 1 || original.trim() !== points[0]);
   return <section>
     <h3>{title}</h3>
     {points.length > 0
-      ? <ul className="course-detail-points">{points.map((point) => <li key={point}>{point}</li>)}</ul>
+      ? <ul className="course-detail-points" lang={language}>{points.map((point) => <li key={point}>{point}</li>)}</ul>
       : <p>目前沒有可整理的{title}。</p>}
     {showOriginal && <details className="course-text-original">
       <summary>{originalLabel}</summary>
-      <p>{original}</p>
+      <p dir="auto">{original}</p>
     </details>}
   </section>;
 }
@@ -811,15 +813,15 @@ function TeacherReviews({ groups }: { groups: TeacherReviewGroup[] }) {
   </section>;
 }
 
-function NccuCourseOfferings({ course, rows, requestedCode, sectionRef, planEntries, addToPlan, showPlan }: {
-  course: Course; rows: NccuOffering[]; requestedCode: string; sectionRef: React.Ref<HTMLElement>;
+function NccuCourseOfferings({ course, rows, requestedCode, planEntries, addToPlan, showPlan }: {
+  course: Course; rows: NccuOffering[]; requestedCode: string;
   planEntries: readonly PlanEntry[] | null; addToPlan: (entry: PlanEntry) => void; showPlan: (term: string) => void;
 }) {
   const semesters = [...new Set(rows.map(({ semester }) => semester))];
   const [semester, setSemester] = useState(() => rows.find(({ code }) => code === requestedCode)?.semester ?? semesters[0]);
   const visible = rows.filter((row) => row.semester === semester);
   const planned = planEntries?.find(({ courseId, term }) => courseId === course.id && term === semester);
-  return <section aria-label="開課班次" ref={sectionRef} tabIndex={-1}>
+  return <section aria-label="開課班次">
     <h3>開課班次</h3>
     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
       <label className="flex items-center gap-2 text-xs">
@@ -860,13 +862,6 @@ function CourseDetailsModal({ course, requestedCode, favorite, planEntries, addT
 }) {
   const [detail, setDetail] = useState<CourseApiDetail | null>(null);
   const [status, setStatus] = useState("正在載入課程資料…");
-  const offeringsSection = useRef<HTMLElement>(null);
-  function chooseSchedule() {
-    const section = offeringsSection.current;
-    if (!section) { openPlanPicker(course); return; }
-    section.scrollIntoView({ block: "start" });
-    section.focus({ preventScroll: true });
-  }
   useEffect(() => {
     let active = true;
     void fetch(`/api/courses/${encodeURIComponent(course.id)}`).then(async (response) => {
@@ -887,17 +882,19 @@ function CourseDetailsModal({ course, requestedCode, favorite, planEntries, addT
       <p className="course-info-en">{course.titleEn}</p>
       <div className="course-info-meta"><span>{course.unit}</span><span>{course.credits} 學分</span><span>{course.level}</span>{!detail?.offerings?.length && <span>{course.language}</span>}</div>
       <div className="mt-3 flex items-center gap-3">{favorite}
-        <PlanButton course={course} planned={Boolean(planEntries?.some(({ courseId }) => courseId === course.id))} disabled={!planEntries} open={chooseSchedule} />
+        <PlanButton course={course} planned={Boolean(planEntries?.some(({ courseId }) => courseId === course.id))} disabled={!planEntries} open={openPlanPicker} />
         <button className="path-inline-detail" onClick={showMap}><MapIcon size={15} />設為學習地圖目標</button>
       </div>
     </div>
     <div className="course-info-body">
       {status ? <p className="course-info-status">{status}</p> : <>
-        {!!detail?.offerings?.length && <NccuCourseOfferings course={course} rows={detail.offerings} requestedCode={requestedCode} sectionRef={offeringsSection}
+        {!!detail?.offerings?.length && <NccuCourseOfferings course={course} rows={detail.offerings} requestedCode={requestedCode}
           planEntries={planEntries} addToPlan={addToPlan} showPlan={showPlan} />}
         <CourseTextSection title="課程簡介" points={detail?.descriptionPoints ?? []}
+          language={detail?.descriptionLanguage}
           original={detail?.description ?? ""} originalLabel="查看課程簡介原文" />
         <CourseTextSection title="課程目標與學習成效" points={detail?.objectivePoints ?? []}
+          language={detail?.objectiveLanguage}
           original={detail?.objectives ?? ""} originalLabel={course.school === "NTHU" ? "查看課程大綱原文" : "查看學習成效原文"} />
         <div className="course-info-grid"><section><h3>{detail?.offerings?.length ? "歷年授課教師" : "授課教師"}</h3><p>{detail?.teacher || course.teacher}</p></section><section><h3>先修與限制</h3><p>{detail?.prerequisites || "無資料，請以校方系統為準"}</p></section><section><h3>曾開課學期</h3><p>{detail?.offeredTerms?.slice(0, 8).join("、") || "尚無資料"}</p></section><section><h3>資料來源</h3><p>{course.school === "NCCU" ? "政大歷年課程資料" : detail?.source || course.source}</p></section></div>
         {course.school === "NCCU" && <TeacherReviews groups={detail?.teacherReviews ?? []} />}

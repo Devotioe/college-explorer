@@ -1,3 +1,4 @@
+import englishHighlights from "../data/course-english-highlights.json" with { type: "json" };
 import reviewedHighlights from "../data/course-highlights.json" with { type: "json" };
 import seed from "../data/course-seed.json" with { type: "json" };
 
@@ -7,7 +8,13 @@ const courseTextById = new Map(seed.records.map(({ course }) => [course.id, {
   objectives: course.objectives?.trim() ?? "",
   prerequisites: course.prerequisites?.trim() ?? "",
 }]));
-const highlightsByCourse = new Map(Object.entries(reviewedHighlights));
+type ReviewedHighlights = {
+  descriptionPoints: string[];
+  objectivePoints: string[];
+};
+
+const highlightsByCourse = new Map<string, ReviewedHighlights>(Object.entries(reviewedHighlights));
+const englishHighlightsByCourse = new Map<string, Partial<ReviewedHighlights>>(Object.entries(englishHighlights));
 
 export function getCourseDetailText(courseId: string, stored: { description?: unknown; objectives?: unknown }) {
   const seeded = courseTextById.get(courseId);
@@ -26,6 +33,28 @@ export function getReviewedCourseHighlights(courseId: string, text: { descriptio
   if (seedText?.description === text.description && seedText.objectives === text.objectives) {
     return highlightsByCourse.get(courseId);
   }
+}
+
+export function getReviewedEnglishDescription(courseId: string, stored: unknown) {
+  const points = englishHighlightsByCourse.get(courseId)?.descriptionPoints;
+  if (!points || typeof stored !== "string" || !stored.trim()) return;
+  const { description } = getCourseDetailText(courseId, { description: stored });
+  if (courseTextById.get(courseId)?.description === description) return points.join(" ");
+}
+
+export function getEnglishCourseHighlights(courseId: string, text: { description: string; objectives: string }) {
+  const source = courseTextById.get(courseId);
+  const highlights = englishHighlightsByCourse.get(courseId);
+  if (!source || !highlights) return;
+
+  return {
+    ...(highlights.descriptionPoints && source.description === text.description
+      ? { descriptionPoints: highlights.descriptionPoints, descriptionLanguage: "en" }
+      : {}),
+    ...(highlights.objectivePoints && source.objectives === text.objectives
+      ? { objectivePoints: highlights.objectivePoints, objectiveLanguage: "en" }
+      : {}),
+  };
 }
 
 export function getCoursePrerequisites(courseId: string, stored: unknown) {

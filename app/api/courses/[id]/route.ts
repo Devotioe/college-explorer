@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
-import { getCourseDetailText, getCoursePrerequisites, getReviewedCourseHighlights } from "../../../../lib/course-detail-text";
+import { getCourseDetailText, getCoursePrerequisites, getEnglishCourseHighlights, getReviewedCourseHighlights } from "../../../../lib/course-detail-text";
 import { summarizeCourseText } from "../../../../lib/course-highlights";
 import { getNccuOfferings } from "../../../../lib/nccu-offerings";
 import { reviewsForCourse, teacherReviewsForCourse } from "../../../../lib/student-reviews";
@@ -32,6 +32,7 @@ export async function GET(_request: Request, context: Context) {
       ...row,
       ...courseText,
       ...highlights,
+      ...getEnglishCourseHighlights(id, courseText),
       prerequisites: getCoursePrerequisites(id, row.prerequisites),
       offeredTerms,
       offerings: getNccuOfferings(id),
