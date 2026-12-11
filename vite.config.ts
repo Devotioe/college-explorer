@@ -46,6 +46,8 @@ export default defineConfig(async ({ command }) => {
 
   return {
     server: {
+      // Vite 8.0.13 can repeatedly forward its own errors when the HMR connection closes.
+      forwardConsole: false,
       ...(managedLinux
         ? { host: "0.0.0.0", allowedHosts: ["terminal.local"] }
         : {}),
