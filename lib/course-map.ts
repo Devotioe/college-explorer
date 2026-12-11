@@ -25,7 +25,7 @@ type Prerequisite = { title: string; duration: string; completion: string };
 type Requirements = { groups: Prerequisite[][]; review: string[]; audience?: string };
 
 const statusRank: Record<CourseStatus, number> = { "no-record": 0, recorded: 1, passed: 2 };
-const unfinishedGrade = /^(?:W(?:退選|停修|撤選|WITHDRAWN)?|WITHDRAWN|WITHDRAWAL|退選|撤選|停修|棄修|已退選|I|IP|INCOMPLETE|INPROGRESS|PENDING|修課中|修習中|修讀中|選修中|在修|未修畢|未完成|成績未定|尚未登錄|未登錄|未評分|未送出|未公布|待補|待定|待登錄|NA)$/u;
+const unfinishedGrade = /^(?:W(?:退選|停修|撤選|WITHDRAWN)?|WITHDRAWN|WITHDRAWAL|退選|撤選|停修|棄修|已退選|I|IP|INCOMPLETE|INPROGRESS|PENDING|修課中|修習中|修讀中|選修中|在修|未修畢|未完成|成績未定|成績未到或無成績|尚未登錄|未登錄|未評分|未送出|未公布|待補|待定|待登錄|NA)$/u;
 
 // NCCU's Korean minor uses separate sections for this sequence.
 // https://korean.nccu.edu.tw/PageDoc/Detail?fid=5184&id=2161

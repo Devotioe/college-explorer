@@ -252,6 +252,7 @@ test("skips withdrawal and provisional grades in both official and related maps"
   const target = course("308041001", "保險契約法", { prerequisites: "[保險學(單學期)(修習且及格)]", domains: ["保險"] });
   const insurance = course("308001001", "保險學", { domains: ["保險"] });
   const attempts = [transcript(insurance.code, insurance.title, "Ｗ（退選）"), transcript(insurance.code, insurance.title, "修課中")];
+  attempts.push(transcript(insurance.code, insurance.title, "成績未到或無成績"));
   assert.equal(buildCourseMapBranches(target, [insurance], attempts, sharedDomains)[0].status, "no-record");
   assert.equal(buildCourseMapBranches({ ...target, prerequisites: undefined }, [insurance], attempts, sharedDomains)[0].status, "no-record");
 });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { parseNccuGradeExport } from "../lib/nccu-grade-export.ts";
 import {
   applyTranscriptTitleCorrections, assignTranscriptSemester, confirmedTranscriptRows, editSemesterGrade, groupTranscriptForReview, normalizeTranscriptTerm,
   resolveOcrTranscriptPeriod, resolveTranscriptYearHeader, consolidateTranscriptSummaries, normalizeTranscriptSummaryValue,
@@ -9,6 +10,38 @@ import {
 function grade(id, term, gradeRaw, overrides = {}) {
   return { id, courseName: "計算機概論", courseCode: "306005001", term, gradeRaw, credits: 2, confidence: .94, ...overrides };
 }
+
+const exportRecord = { academicYear: "114", semester: "1", courseCode: "000123001", courseName: "測試課程", credit: "1.5", score: "96.50" };
+
+function gradeExport(records) {
+  return JSON.stringify([{ 課業學習: { aboutMe: { studentNumber: "SYNTHETIC" },
+    gradeRecordList: [{ AcademicYear: "114", GradeRecords: records }] } }]);
+}
+
+test("imports and confirms NCCU grade records with their code, credit, period and reported score", () => {
+  const rows = parseNccuGradeExport(`\uFEFF${gradeExport([
+    exportRecord,
+    { ...exportRecord, semester: "2", courseCode: "000123002", score: "成績未到或無成績" },
+    { ...exportRecord, semester: "3", courseCode: "000123003", credit: 0, score: 0 },
+  ])}`);
+  const confirmed = confirmedTranscriptRows(groupTranscriptForReview(rows));
+  assert.deepEqual(confirmed.rows.map(({ term, courseCode, courseName, credits, gradeRaw }) =>
+    [term, courseCode, courseName, credits, gradeRaw]), [
+    ["114-1", "000123001", "測試課程", 1.5, "96.50"],
+    ["114-2", "000123002", "測試課程", 1.5, "成績未到或無成績"],
+    ["114-3", "000123003", "測試課程", 0, "0"],
+  ]);
+  assert.equal(JSON.stringify(rows).includes("SYNTHETIC"), false);
+});
+
+test("rejects invalid exports and reports the first malformed course without importing a partial file", () => {
+  assert.throws(() => parseNccuGradeExport("{"), /無法讀取 JSON/);
+  assert.throws(() => parseNccuGradeExport('[]'), /找不到政大匯出/);
+  assert.throws(() => parseNccuGradeExport(gradeExport([])), /沒有可以匯入/);
+  assert.throws(() => parseNccuGradeExport(gradeExport([exportRecord, { ...exportRecord, academicYear: "113" }])), /第 2 筆/);
+  assert.throws(() => parseNccuGradeExport(gradeExport([{ ...exportRecord, credit: "2.9" }])), /第 1 筆/);
+  assert.throws(() => parseNccuGradeExport(gradeExport(Array(301).fill(exportRecord))), /最多可匯入 300 筆/);
+});
 
 test("fills the catalog title before review and retains the OCR text and original semester and marks", () => {
   const courseName = "國際經済學";

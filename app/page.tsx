@@ -704,7 +704,7 @@ function AuthDialog({ close, onAuthenticated, purpose }: {
       {status && <p className="form-error"><AlertTriangle size={14} />{status}</p>}
       <button className="primary-action" disabled={submitting}>{submitting && <LoaderCircle className="animate-spin" size={16} />}{mode === "login" ? "登入並繼續" : "註冊並繼續"}</button>
     </form>
-    <p className="privacy-note"><ShieldCheck size={13} />密碼以 PBKDF2 雜湊保存，不會保存明文。</p>
+    <p className="privacy-note"><ShieldCheck size={13} />網站只儲存加鹽後的密碼雜湊。</p>
   </div></div>;
 }
 
