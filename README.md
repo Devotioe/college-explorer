@@ -57,27 +57,97 @@
 - `GET /api/transcripts?summary=1`：讀取成績單清單、目前分析來源及修課分析
 - `GET|PATCH|DELETE /api/transcripts/:id`：讀取、重新命名、設為分析來源或刪除成績單
 
-## Local development
+## 本機開發與成績單 OCR
 
-需求：Node.js `>=22.13.0`。本機成績單影像前處理另需 Python 3 與 OpenCV。
+### 1. 取得專案並安裝 Node.js 依賴
+
+準備 Git、Node.js `>=22.13.0`（建議 Node.js 24）和 Python 3.12。第一次下載時，在終端機執行下列指令。已經有專案的同學，在原本的 `college-explorer` 資料夾內執行 `git pull` 和 `npm run install:ci` 即可。
 
 ```bash
+git clone https://github.com/Devotioe/college-explorer.git
+cd college-explorer
 npm run install:ci
-python -m pip install -r requirements-ocr.txt
+```
+
+以下指令都在 `college-explorer` 根目錄執行。
+
+### 2. 建立 OCR 的 Python 虛擬環境
+
+網站會呼叫本機的 Python 和 OpenCV，為 PDF 轉出的每頁影像或上傳的圖片做校正。虛擬環境放在 Git 已忽略的 `work/ocr-venv`。用 `COURSE_COMPASS_PYTHON` 指向環境內的 Python，可以直接使用該環境，無須啟用它。[Python 虛擬環境文件](https://docs.python.org/3.12/library/venv.html)
+
+**Windows PowerShell**
+
+```powershell
+py -3.12 -m venv work/ocr-venv
+$env:COURSE_COMPASS_PYTHON = (Resolve-Path .\work\ocr-venv\Scripts\python.exe).Path
+& $env:COURSE_COMPASS_PYTHON -m pip install -r requirements-ocr.txt
+& $env:COURSE_COMPASS_PYTHON -c 'import cv2, numpy; print(cv2.__version__, numpy.__version__)'
+```
+
+Windows 若未安裝 `py` 啟動器，可用 Python 3.12 的 `python -m venv work/ocr-venv` 取代第一行。已用 `uv` 管理 Python 的同學，也可先執行 `uv python install 3.12`，再用 `uv venv --seed --python 3.12 work/ocr-venv` 取代第一行。
+
+**macOS 或 Linux**
+
+```bash
+python3.12 -m venv work/ocr-venv
+export COURSE_COMPASS_PYTHON="$PWD/work/ocr-venv/bin/python"
+"$COURSE_COMPASS_PYTHON" -m pip install -r requirements-ocr.txt
+"$COURSE_COMPASS_PYTHON" -c 'import cv2, numpy; print(cv2.__version__, numpy.__version__)'
+```
+
+最後一行應印出 OpenCV 和 NumPy 的版本。請在同一個終端機執行後面的 `npm run dev`。下次開新終端機，只要再設定 `COURSE_COMPASS_PYTHON` 即可沿用已安裝的虛擬環境。
+
+### 3. 設定自己的 OpenAI API 金鑰
+
+在 OpenAI Platform 的專案中建立自己的金鑰。如果選 **Restricted**，先將 **Model capabilities** 設為 **Request**，再將下方的 **Responses (`/v1/responses`)** 設為 **Write**。OCR 會直接把影像附在 Responses 請求中，**Files** 和 **List models** 可以留在 **None**。[建立 API 金鑰](https://platform.openai.com/api-keys) · [OpenAI 權限文件](https://developers.openai.com/api/docs/guides/rbac)
+
+在專案根目錄建立名為 `.dev.vars` 的純文字檔，將金鑰貼在等號後。檔案應和 `package.json` 同一層，Windows 上請確認副檔名沒有變成 `.txt`。
+
+```dotenv
+OPENAI_API_KEY=在這裡貼自己的金鑰
+```
+
+OCR 預設使用 `gpt-4.1`。如需指定其他模型，可在 `.dev.vars` 加上 `OPENAI_OCR_MODEL`，模型須可接受影像並支援 Responses API 的結構化輸出。Git 已忽略 `.dev.vars`，請把金鑰留在自己的設定檔中。修改該檔後，停止並重啟 `npm run dev`。OpenAI API 有獨立的用量與帳務設定，專案需有可用額度。[API 帳務說明](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
+
+### 4. 初始化本機 D1 並啟動網站
+
+第一次啟動前，依[本機 D1 初始化](#本機-d1-初始化)執行建置及資料表 migrations。本機 D1 模擬器把資料保存在 `.wrangler/state`，每位同學都可以使用自己的本機資料庫。
+
+回到已設定 `COURSE_COMPASS_PYTHON` 的終端機執行：
+
+```bash
 npm run dev
 ```
 
-本機開發伺服器使用 Python／OpenCV 校正影像方向、傾斜和對比，並定位學年度欄位與成績列。系統有多套 Python 時，可用 `COURSE_COMPASS_PYTHON` 指定已安裝 OpenCV 的 Python 執行檔。PDF 仍由瀏覽器逐頁轉成影像後交給本機前處理。
+開啟 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。第一次開啟時，首頁會從 repo 附帶的資料分批匯入課程，等課程列表顯示後再使用。實際連接埠以終端機印出的 `Local` 網址為準。
 
-開發伺服器預設使用 `http://127.0.0.1:5173`。地圖優先使用網站 Email 帳號的工作階段。以 ChatGPT 身分保存的舊地圖，在只使用原身分登入時仍可存取。本機可開啟以下路徑模擬舊有的 ChatGPT 登入：
+### 5. 測試成績單辨識
+
+1. 按 **登入 / 註冊**，用 Email 和密碼註冊並登入本機網站。
+2. 按 **上傳成績單**，選擇一份政大成績單或不含個資的測試樣本。支援 PDF、JPG、PNG、WebP，單檔上限 10 MB。
+3. 按 **開始 OCR**，等畫面顯示 **核對科目與學期成績**。核對學期、課名、學分和成績後，再按確認按鈕保存。
+
+辨識需要連到 OpenAI API，送出的內容包含供辨識的成績單影像。確認保存後，本機 D1 會記錄課程列與檔名等資料，原始檔不會寫進資料庫。
+
+### 常見問題
+
+| 畫面或訊息 | 檢查方式 |
+| --- | --- |
+| 找不到 Python 或 OpenCV | 在啟動 `npm run dev` 的同一個終端機設定 `COURSE_COMPASS_PYTHON`，並重新執行 `import cv2, numpy` 的檢查指令。 |
+| `no such table` 或註冊失敗 | 確認已把 migrations 套用到 `DB`，且命令包含 `--local --persist-to .wrangler/state`。 |
+| `OCR 尚未設定 OPENAI_API_KEY` | 確認根目錄的檔名為 `.dev.vars`、內容已存檔，然後重啟 `npm run dev`。 |
+| `OCR 服務暫時無法使用` | 確認電腦能連到 `api.openai.com`，金鑰有效，且專案允許呼叫模型與 Responses API。 |
+| `OCR 的 OpenAI API 額度已用完` | 檢查建立金鑰的 OpenAI API 專案所屬組織的帳務與額度。 |
+
+部署到線上時，在 Cloudflare Worker 的 **Secrets** 另外設定 `OPENAI_API_KEY`。本機 `.dev.vars` 用於本機開發。
+
+地圖優先使用網站 Email 帳號的工作階段。以 ChatGPT 身分保存的舊地圖，在只使用原身分登入時仍可存取。本機可開啟以下路徑模擬舊有的 ChatGPT 登入：
 
 ```text
 /signin-with-chatgpt?return_to=/
 ```
 
-要啟用成績單 OCR，請在 Cloudflare Worker secret 設定 `OPENAI_API_KEY`。可選擇以 `OPENAI_OCR_MODEL` 指定支援影像與 PDF 的模型。辨識影像會傳送給 OCR API。D1 僅保存使用者確認後的課程列。
-
-更新清大資料：
+### 更新清大資料
 
 ```bash
 node scripts/refresh-nthu-course-seed.mjs
@@ -131,15 +201,9 @@ npm run start
 
 目前 TypeScript、lint 與 production build 均可成功完成。
 
-## D1 migrations
+## 本機 D1 初始化
 
-產生 migration：
-
-```bash
-npm run db:generate
-```
-
-build 完成後，可依序將尚未套用的 migration 寫入本機 D1：
+新下載的專案先執行 `npm run build`，產生 Wrangler 使用的 `dist/server/wrangler.json`。接著在專案根目錄依順序執行下列六行，建立本機課程、帳號、地圖和成績單的資料表。這些指令可直接在 PowerShell、macOS 或 Linux 的終端機執行。
 
 ```bash
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_silly_apocalypse.sql
@@ -150,7 +214,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0005_transcript_analysis_source.sql
 ```
 
-不要重複執行已經套用的 migration。
+已有本機資料庫的同學，只需依順序執行尚未套用的 migration。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
 
 ## Current limitations
 
@@ -162,7 +226,6 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 收藏儲存在目前瀏覽器，跨裝置同步尚未提供。
 - Dcard 教師心得目前涵蓋政大部分課程，依可取得且能配對的公開來源逐步擴充。
 - 正式上線前仍需加入註冊／登入 rate limit、Email 驗證及忘記密碼流程。
-- 真正 OCR 需部署環境提供 `OPENAI_API_KEY`，目前無金鑰時使用前端範例資料。
 - 已有主題與 Dcard 評價資料測試，仍需擴充其他功能的測試。
 - 課程 bootstrap API 上線前仍需加入管理權限限制。
 
