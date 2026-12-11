@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import builtPdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { findNccuTranscriptColumns, gridWidth, transcriptBrightnessCurve, transcriptGridBatches, transcriptGridCellId, transcriptGridFields, transcriptGridSummaryBounds, transcriptInkContrast, type TranscriptGridColumn } from "./nccu-transcript-grid";
 import { applyTranscriptTitleCorrections, consolidateTranscriptSummaries, type TranscriptRow, type TranscriptSemesterSummary, type TranscriptTitleCorrection } from "./transcript-review";
 import {
@@ -11,6 +11,7 @@ import {
 
 const maxPageEdge = 3600;
 const types = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
+const pdfWorkerUrl = import.meta.env.DEV ? "/__course_compass/pdf.worker.mjs" : builtPdfWorkerUrl;
 type RenderedTranscript = { pageCount: number; render: (page: number) => Promise<HTMLCanvasElement>; close: () => Promise<void> };
 
 function makeCanvas(width: number, height: number) {

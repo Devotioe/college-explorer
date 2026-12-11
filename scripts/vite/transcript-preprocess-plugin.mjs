@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import getRawBody from "raw-body";
 
 const endpoint = "/__course_compass/transcript-preprocess";
+const pdfWorkerEndpoint = "/__course_compass/pdf.worker.mjs";
 const supportedImages = new Set(["image/jpeg", "image/png", "image/webp"]);
 const localHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const localAddresses = new Set(["::1", "127.0.0.1", "::ffff:127.0.0.1"]);
@@ -49,8 +50,16 @@ export function transcriptPreprocess() {
     apply: "serve",
     configureServer(server) {
       const script = join(server.config.root, "scripts", "transcript-preprocess.py");
+      // Serve the worker unchanged so Vite does not inject its window-dependent browser client.
+      const pdfWorker = readFileSync(new URL(import.meta.resolve("pdfjs-dist/build/pdf.worker.min.mjs")));
       server.middlewares.use((request, response, next) => {
         const [pathname] = (request.url ?? "").split("?");
+        if (pathname === pdfWorkerEndpoint && (request.method === "GET" || request.method === "HEAD")) {
+          response.setHeader("Content-Type", "text/javascript; charset=utf-8");
+          response.setHeader("Cache-Control", "no-cache");
+          response.end(request.method === "HEAD" ? undefined : pdfWorker);
+          return;
+        }
         if (pathname !== endpoint) return next();
         response.setHeader("Content-Type", "application/json; charset=utf-8");
         response.setHeader("Cache-Control", "no-store");
