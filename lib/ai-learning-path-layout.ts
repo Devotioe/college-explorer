@@ -60,6 +60,12 @@ export function moveCourse(layout: PathLayout, activeId: string, overId: string)
   return withList(without, to, next);
 }
 
+// Puts a course in the place of another one (used when swapping in an alternative).
+export function replaceInLayout(layout: PathLayout, oldId: string, newId: string): PathLayout {
+  const swap = (ids: string[]) => ids.map((id) => id === oldId ? newId : id);
+  return { terms: Object.fromEntries(Object.entries(layout.terms).map(([term, ids]) => [term, swap(ids)])), overflow: swap(layout.overflow) };
+}
+
 // Drops ids that no longer exist and appends courses the layout does not know about
 // (for example data stored before the course list changed) to the overflow list.
 export function reconcileLayout(layout: PathLayout | null | undefined, courses: readonly Pick<PathCourse, "id">[], terms: readonly PathTerm[]): PathLayout | null {

@@ -2,9 +2,9 @@ import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
 import seed from "../../../../data/course-seed.json";
 import {
-  DEFAULT_CREDIT_CAP, collectCandidates, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
+  DEFAULT_CREDIT_CAP, collectCandidates, dropSatisfiedGroups, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
   nextNccuTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath, skillPlanInstructions, skillPlanSchema,
-  isCompletedGrade, titleKey, validateCourseSelection, validateSkillPlan, type PathCourse,
+  isCompletedGrade, titleKey, validateCourseSelection, validateSkillPlan, type PathAlternative, type PathCourse,
 } from "../../../../lib/ai-learning-path";
 import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
 import { indexRecommendationCourses, recommendCourses } from "../../../../lib/course-recommendations";
@@ -113,6 +113,7 @@ export async function POST(request: Request) {
   const taken = await readTakenCourses(courses);
   const isTaken = (course: CatalogCourse) => taken.ids.has(course.id) || taken.titles.has(titleKey(course.title));
   const available = index.filter(({ course }) => !isTaken(course));
+  const takenIndex = index.filter(({ course }) => isTaken(course));
   const signal = AbortSignal.timeout(60_000);
   const usage: TokenUsage[] = [];
 
@@ -125,27 +126,41 @@ export async function POST(request: Request) {
     const candidates = collectCandidates(skills, courses, (query) => recommendCourses(query, available));
     if (!candidates.length) return NextResponse.json({ error: "找不到和這個目標相關、而且你還沒修過的政大課程。", skills }, { status: 404 });
 
-    // Step C: the model picks and orders courses, but only from the candidate ids.
-    const candidateText = candidates.map(({ course, skills: matched }) => JSON.stringify({
+    // Courses the student already took that look like the goal are listed too, flagged, so the
+    // model can tell when a candidate repeats something already learned.
+    const takenCandidates = takenIndex.length
+      ? collectCandidates(skills, courses, (query) => recommendCourses(query, takenIndex), { limit: 12, perKeyword: 6 }) : [];
+    const describe = ({ course, skills: matched }: (typeof candidates)[number], alreadyTaken: boolean) => JSON.stringify({
       id: course.id, title: course.titleZh, titleEn: course.titleEn, department: course.department, credits: course.credits,
       level: course.level, topics: course.topics, prerequisites: course.prerequisites === "無先修設定" ? "" : course.prerequisites,
-      description: (course.description ?? "").slice(0, 280), objectives: (course.objectives ?? "").slice(0, 200), matchedSkills: matched,
-    })).join("\n");
+      description: (course.description ?? "").slice(0, alreadyTaken ? 120 : 280), objectives: (course.objectives ?? "").slice(0, alreadyTaken ? 0 : 200),
+      matchedSkills: matched, ...(alreadyTaken ? { already_taken: true } : {}),
+    });
+    const candidateText = [...candidates.map((candidate) => describe(candidate, false)), ...takenCandidates.map((candidate) => describe(candidate, true))].join("\n");
+    const takenCandidateIds = new Set(takenCandidates.map(({ course }) => course.id));
     const selection = validateCourseSelection(await requestStructured(courseSelectionInstructions, [
       "學習目標：" + goal,
       "希望在 " + semesters + " 個學期內完成，每學期約 " + creditCap + " 學分用於這條路徑。",
       "能力清單：" + JSON.stringify(skills),
       "候選課程（每行一門 JSON）：",
       candidateText,
-    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), new Set(candidates.map(({ course }) => course.id)), skills);
+    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), new Set([...candidates.map(({ course }) => course.id), ...takenCandidateIds]), skills);
     if (!selection.length) return NextResponse.json({ error: "AI 沒有挑出可用的課程，請換個說法再試。", skills }, { status: 422 });
 
+    // A group the student already has a course in is satisfied, so its slot leaves the path.
+    const { selection: remaining, satisfied } = dropSatisfiedGroups(selection, takenCandidateIds);
+    const satisfiedGroups = satisfied.map(({ courseId, takenIds }) => ({
+      title: courses.get(courseId)?.titleZh ?? courseId, takenTitles: takenIds.map((id) => courses.get(id)?.titleZh ?? id),
+    }));
+    if (!remaining.length) {
+      return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, satisfiedGroups }, { status: 422 });
+    }
+
     // Official prerequisites from the syllabus also order the selected courses.
-    const selectedByTitle = new Map(selection.map(({ courseId }) => [titleKey(courses.get(courseId)?.titleZh ?? ""), courseId]));
-    const pathCourses: PathCourse[] = selection.map((item) => {
-      const course = courses.get(item.courseId)!;
+    const selectedByTitle = new Map(remaining.map(({ courseId }) => [titleKey(courses.get(courseId)?.titleZh ?? ""), courseId]));
+    const describeCourse = (course: CatalogCourse, extra: Set<string>) => {
       const notes: string[] = [];
-      const dependsOn = new Set(item.dependsOn);
+      const dependsOn = extra;
       for (const title of prerequisiteTitles(course.prerequisites)) {
         const key = titleKey(title);
         const selected = selectedByTitle.get(key);
@@ -156,7 +171,17 @@ export async function POST(request: Request) {
       if (term === "unknown") notes.push("近年沒有開課紀錄，開課學期待確認");
       return {
         id: course.id, code: course.code, title: course.titleZh, credits: Number(course.credits) || 0, department: course.department,
-        level: course.level, skill: item.skill, reason: item.reason, orderReason: item.orderReason, priority: item.priority, dependsOn: [...dependsOn], term, notes,
+        level: course.level, dependsOn: [...dependsOn], term, notes,
+      };
+    };
+    const pathCourses: PathCourse[] = remaining.map((item) => {
+      const course = courses.get(item.courseId)!;
+      return {
+        ...describeCourse(course, new Set(item.dependsOn)), skill: item.skill, reason: item.reason, orderReason: item.orderReason, priority: item.priority,
+        alternatives: item.alternatives.flatMap(({ courseId, note }): PathAlternative[] => {
+          const alternative = courses.get(courseId);
+          return alternative ? [{ ...describeCourse(alternative, new Set()), note }] : [];
+        }),
       };
     });
 
@@ -165,6 +190,7 @@ export async function POST(request: Request) {
       goal, school: "NCCU", startTerm: terms[0].term, semesters, creditCap, skills, courses: pathCourses,
       plan: scheduleLearningPath(pathCourses, terms, creditCap),
       candidateCount: candidates.length,
+      satisfiedGroups,
       usage: {
         calls: usage,
         inputTokens: usage.reduce((sum, item) => sum + item.input, 0),

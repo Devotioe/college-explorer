@@ -422,7 +422,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 | --- | --- | --- |
 | A. 拆解目標 | LLM 以 json_schema 輸出 2–6 項能力，每項含中英文搜尋關鍵字與 priority（1 核心、2 重要、3 延伸） | `skillPlanSchema`、`validateSkillPlan` |
 | B. 檢索候選 | 不呼叫 LLM。每個關鍵字用既有的 `recommendCourses` 檢索政大課程，依能力優先度與排名合併成最多 48 門候選，同名課只留一門；登入且有匯入成績時排除已修過的課 | `collectCandidates` |
-| C. 挑課 | LLM 只能從候選 id 中挑 6–16 門，回傳 skill、繁中 reason、depends_on、priority。伺服器端丟掉不在候選清單的 id，以及指向未被選中課程的 depends_on | `courseSelectionSchema`、`validateCourseSelection` |
+| C. 挑課 | LLM 只能從候選 id 中挑 6–12 門，回傳 skill、繁中 reason 與 order_reason、depends_on、alternatives、priority。伺服器端丟掉不在候選清單的 id，以及指向未被選中課程的 depends_on | `courseSelectionSchema`、`validateCourseSelection` |
 | D. 排學期 | 純函式：depends_on 加上課綱官方先修（課名比對）決定先後；依 offeredTerms 推測通常上／下學期開；從下一個學期開始依學分上限排進 N 學期。排不下時保留高優先度課（先修課會繼承需要它的課的優先度），其餘列入「延伸選修・超出學期數」並寫明原因 | `scheduleLearningPath` |
 
 - API：`POST /api/learning-path/ai`，body 為 `{ goal, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
@@ -432,7 +432,10 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 下一個學期：8 月到隔年 1 月規劃下學期（例如 2026/12 → 115-2），2 到 7 月規劃下一學年上學期。
 - 學校：v1 只支援政大。成績匯入目前只支援政大，所以有成績的使用者一律以政大推薦；其他學校的請求會回 400。
 - 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM。
-- 測試：`tests/ai-learning-path.test.mjs`（驗證、檢索、排課）。
+- 排序理由：每門課除了 `reason`（為什麼適合這個目標）還有 `order_reason`（一句話說明在先後順序中的位置，著重依賴關係，不寫具體學期）。能力名稱一律使用繁體中文。
+- 可替換課程：LLM 會把功能相近的課分成一組，只有一門進入路徑，其餘放在它的 `alternatives`（每項含 `course_id` 與一句 `note`）。伺服器端驗證：id 必須在候選清單內、不能同時在路徑和替換清單、也不能出現在兩個組。候選清單會多帶幾門你已修過的相近課程（標示 `already_taken`）；只要一組中有你修過的課，這組的位置就直接從路徑拿掉，並在回應的 `satisfiedGroups` 說明。卡片上的「可替換 N」可展開並改選，改選會保留原本的課在替換清單，也會重新檢查提醒。
+- 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
+- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換）。
 - 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
 
 ## Current limitations

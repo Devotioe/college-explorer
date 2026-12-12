@@ -4,10 +4,21 @@
 
 export type PathTermKind = "fall" | "spring" | "either" | "unknown";
 export type PathSkill = { name: string; keywords: string[]; priority: number };
-export type PathSelection = { courseId: string; skill: string; reason: string; orderReason: string; dependsOn: string[]; priority: number };
+export type PathAlternativeChoice = { courseId: string; note: string };
+export type PathSelection = {
+  courseId: string; skill: string; reason: string; orderReason: string; dependsOn: string[]; priority: number;
+  alternatives: PathAlternativeChoice[];
+};
+// A course that can take the place of a path course (similar content). It carries what the
+// card needs and what a swap needs to turn it into a path course.
+export type PathAlternative = {
+  id: string; code: string; title: string; credits: number; department: string; level?: string;
+  term: PathTermKind; note: string; notes: string[]; dependsOn: string[];
+};
 export type PathCourse = {
   id: string; code: string; title: string; credits: number; department: string; level?: string;
   skill: string; reason: string; orderReason?: string; priority: number; dependsOn: string[]; term: PathTermKind; notes: string[];
+  alternatives?: PathAlternative[];
 };
 export type PathTerm = { term: string; label: string };
 export type PathOverflowReason = "semesters" | "credits" | "term" | "prerequisite";
@@ -21,6 +32,7 @@ export type PathPlan = {
 export const DEFAULT_CREDIT_CAP = 9;
 export const MAX_SKILLS = 6;
 export const MAX_KEYWORDS = 8;
+export const MAX_ALTERNATIVES = 5;
 
 const schemaObject = (properties: Record<string, unknown>) => ({
   type: "object", additionalProperties: false, properties, required: Object.keys(properties),
@@ -41,6 +53,7 @@ export const courseSelectionSchema = schemaObject({
     reason: { type: "string" },
     order_reason: { type: "string" },
     depends_on: { type: "array", items: { type: "string" } },
+    alternatives: { type: "array", items: schemaObject({ course_id: { type: "string" }, note: { type: "string" } }) },
     priority: { type: "integer", enum: [1, 2, 3] },
   }) },
 });
@@ -55,7 +68,9 @@ export const skillPlanInstructions = [
 export const courseSelectionInstructions = [
   "你是大學選課顧問。根據學生的學習目標、能力清單與候選課程，挑出能組成學習路徑的課程。",
   "只能從候選課程的 id 中挑選，不可自行新增課程。挑 6 到 12 門，以能直接幫助達成目標的課為主，關聯薄弱的課不要選。",
-  "避免內容重複的課：同名但不同系開的課只選一門；不同程度或不同系的同一門入門課（例如多門「程式設計」「基礎程式設計」「計算機程式」）也只選最適合的一門。",
+  "請主動找出候選課程中功能相近、內容高度重疊而可以互相替代的課，視為同一組：每組只把最適合的一門放進 courses，其他組員放進這門課的 alternatives。例如「程式設計」「計算機程式設計（一）」「程式設計概論」「基礎程式設計」是同一組；同名但不同系開的課、同一能力的入門課通常也是同一組。候選課程很多時，通常會有好幾組。",
+  "alternatives 每一項填候選課程的 course_id，以及 note：用繁體中文一句話說明這門課和主要課的差異或為什麼可以替換。alternatives 只能放候選課程的 id，不可放已經在 courses 裡的課，同一門課也不能出現在兩門課的 alternatives。沒有可替換的課就留空陣列。",
+  "候選課程中標示 already_taken 的是學生已經修過的課，絕對不可放進 courses。如果一門你想選的課和某門 already_taken 的課功能相近（例如學生修過「程式設計」，你又想選「程式設計概論」），仍然把想選的那門放進 courses，並把 already_taken 的課放進它的 alternatives（note 寫「你已修過」），系統會據此認定學生已具備這項能力而略過該組。",
   "skill 填該課主要對應的能力名稱，必須與能力清單中的名稱完全相同（繁體中文）。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
   "courses 陣列請依建議修讀的先後順序排列（基礎在前、進階與整合在後）。",
   "order_reason 用繁體中文一句話說明這門課在整條路徑的先後順序中為什麼放在這個位置，著重先後與依賴關係，例如「需先具備程式設計基礎」「為後續資料庫與專案實作打底」「整合前面所學做出完整作品」。不要寫具體的學期或學年，因為實際學期由系統另外排定；也不要重複 reason 的內容。",
@@ -97,6 +112,7 @@ export function validateSkillPlan(value: unknown): PathSkill[] {
 export function validateCourseSelection(value: unknown, candidateIds: ReadonlySet<string>, skills: readonly PathSkill[]): PathSelection[] {
   const skillNames = new Set(skills.map(({ name }) => name));
   const picked = new Map<string, PathSelection>();
+  const rawAlternatives = new Map<string, unknown[]>();
   for (const item of records(value, "courses")) {
     const courseId = clean(item.course_id, 80);
     if (!candidateIds.has(courseId) || picked.has(courseId)) continue;
@@ -108,13 +124,45 @@ export function validateCourseSelection(value: unknown, candidateIds: ReadonlySe
       orderReason: clean(item.order_reason, 160),
       dependsOn: (Array.isArray(item.depends_on) ? item.depends_on : []).map((id) => clean(id, 80)),
       priority: clampPriority(item.priority),
+      alternatives: [],
     });
+    rawAlternatives.set(courseId, Array.isArray(item.alternatives) ? item.alternatives : []);
+  }
+  // Alternatives form groups with their course. A course belongs to one group at most and is
+  // never both in the path and an alternative, so path courses are settled first.
+  const grouped = new Set<string>();
+  for (const [courseId, selection] of picked) {
+    for (const entry of rawAlternatives.get(courseId) ?? []) {
+      const object = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+      const alternativeId = clean(typeof entry === "string" ? entry : object.course_id, 80);
+      if (!candidateIds.has(alternativeId) || picked.has(alternativeId) || grouped.has(alternativeId)) continue;
+      grouped.add(alternativeId);
+      selection.alternatives.push({ courseId: alternativeId, note: clean(object.note, 160) });
+      if (selection.alternatives.length === MAX_ALTERNATIVES) break;
+    }
   }
   // Dependencies may only point at other selected courses.
   return [...picked.values()].map((selection) => ({
     ...selection,
     dependsOn: [...new Set(selection.dependsOn)].filter((id) => id !== selection.courseId && picked.has(id)),
   }));
+}
+
+// A group is satisfied when the student already took any course in it (the path course or
+// one of its alternatives). Its slot leaves the path and courses that needed it lose that
+// dependency. Returns what was dropped so the response can explain it.
+export function dropSatisfiedGroups(selection: readonly PathSelection[], takenIds: ReadonlySet<string>) {
+  const satisfied: { courseId: string; takenIds: string[] }[] = [];
+  const dropped = new Set<string>();
+  for (const item of selection) {
+    const taken = [item.courseId, ...item.alternatives.map(({ courseId }) => courseId)].filter((id) => takenIds.has(id));
+    if (!taken.length) continue;
+    dropped.add(item.courseId);
+    satisfied.push({ courseId: item.courseId, takenIds: taken });
+  }
+  const kept = selection.filter(({ courseId }) => !dropped.has(courseId))
+    .map((item) => ({ ...item, dependsOn: item.dependsOn.filter((id) => !dropped.has(id)) }));
+  return { selection: kept, satisfied };
 }
 
 type Ranked = { id: string };

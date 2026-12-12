@@ -9,10 +9,11 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Loader2, RotateCcw, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
-  DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathCourse, type PathSkill,
+  DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathSkill,
 } from "../lib/ai-learning-path";
+import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
 import {
-  OVERFLOW_ID, findContainer, layoutFromPlan, moveCourse, reconcileLayout, validateLayout, type PathLayout, type PathWarning,
+  OVERFLOW_ID, findContainer, layoutFromPlan, moveCourse, reconcileLayout, replaceInLayout, validateLayout, type PathLayout, type PathWarning,
 } from "../lib/ai-learning-path-layout";
 
 type AiPathResult = {
@@ -24,8 +25,9 @@ type AiPathResult = {
   courses: PathCourse[];
   candidateCount: number;
   transcript: { signedIn: boolean; rows: number; excludedCourses: number };
+  satisfiedGroups?: { title: string; takenTitles: string[] }[];
 };
-type StoredPath = AiPathResult & { manualLayout?: PathLayout | null };
+type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: SwapStep[] };
 
 const storageKey = "course-compass-ai-learning-path";
 const semesterChoices = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -59,6 +61,8 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const [creditCap, setCreditCap] = useState(DEFAULT_CREDIT_CAP);
   const [result, setResult] = useState<AiPathResult | null>(null);
   const [manualLayout, setManualLayout] = useState<PathLayout | null>(null);
+  // Swapped-in alternatives are manual edits too: they only exist together with a manual layout.
+  const [swaps, setSwaps] = useState<SwapStep[]>([]);
   const [draft, setDraft] = useState<PathLayout | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -73,7 +77,10 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
       setGoal(stored.goal);
       setSemesters(stored.semesters);
       setCreditCap(stored.creditCap);
-      if (start) setManualLayout(reconcileLayout(stored.manualLayout, stored.courses, planTerms(start, stored.semesters)));
+      const swapped = Array.isArray(stored.swaps) && stored.manualLayout ? stored.swaps : [];
+      const layout = start ? reconcileLayout(stored.manualLayout, applySwaps(stored.courses, swapped), planTerms(start, stored.semesters)) : null;
+      setManualLayout(layout);
+      setSwaps(layout ? swapped : []);
     });
   }, []);
 
@@ -83,17 +90,18 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   }, [result, semesters]);
   // Changing the semester count or credit cap only reruns the deterministic scheduler.
   const plan = useMemo(() => result ? scheduleLearningPath(result.courses, terms, creditCap) : null, [result, terms, creditCap]);
-  const courseById = useMemo(() => new Map(result?.courses.map((course) => [course.id, course]) ?? []), [result]);
-  const titles = useMemo(() => new Map(result?.courses.map((course) => [course.id, course.title]) ?? []), [result]);
+  const courses = useMemo(() => result ? applySwaps(result.courses, swaps) : [], [result, swaps]);
+  const courseById = useMemo(() => new Map(courses.map((course) => [course.id, course])), [courses]);
+  const titles = useMemo(() => new Map(courses.map((course) => [course.id, course.title])), [courses]);
   const aiLayout = useMemo(() => plan ? layoutFromPlan(plan) : null, [plan]);
   const layout = draft ?? manualLayout ?? aiLayout;
-  const validation = useMemo(() => result && layout && !draft ? validateLayout(layout, result.courses, terms, creditCap) : null, [result, layout, draft, terms, creditCap]);
+  const validation = useMemo(() => result && layout && !draft ? validateLayout(layout, courses, terms, creditCap) : null, [result, courses, layout, draft, terms, creditCap]);
   const explanations = useMemo(() => new Map(manualLayout ? [] : plan?.overflow.map((course) => [course.id, course.explanation]) ?? []), [plan, manualLayout]);
 
   useEffect(() => {
     if (!result) return;
-    try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout })); } catch { /* storage is optional */ }
-  }, [result, semesters, creditCap, manualLayout]);
+    try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout, swaps })); } catch { /* storage is optional */ }
+  }, [result, semesters, creditCap, manualLayout, swaps]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -102,14 +110,18 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
 
   // Changing the settings reruns the scheduler, which throws away manual edits, so ask first.
   const confirmDiscard = () => !manualLayout || window.confirm(discardMessage);
+  const discardManual = () => {
+    setManualLayout(null);
+    setSwaps([]);
+  };
   const changeSemesters = (value: number) => {
     if (value === semesters || !confirmDiscard()) return;
-    setManualLayout(null);
+    discardManual();
     setSemesters(value);
   };
   const changeCreditCap = (value: number) => {
     if (value === creditCap || !confirmDiscard()) return;
-    setManualLayout(null);
+    discardManual();
     setCreditCap(value);
   };
 
@@ -126,7 +138,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
       });
       const data = await response.json().catch(() => null) as (AiPathResult & { error?: string }) | null;
       if (!response.ok || !data || data.error) throw new Error(data?.error ?? "目前無法產生學習路徑，請稍後再試。");
-      setManualLayout(null);
+      discardManual();
       setResult(data);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "目前無法產生學習路徑，請稍後再試。");
@@ -151,7 +163,12 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     setDraft(null);
     if (!base || !aiLayout) return;
     const next = over ? moveCourse(base, String(active.id), String(over.id)) : base;
-    setManualLayout(JSON.stringify(next) === JSON.stringify(aiLayout) ? null : next);
+    setManualLayout(JSON.stringify(next) === JSON.stringify(aiLayout) && !swaps.length ? null : next);
+  };
+  const swapCourse = (slotId: string, alternativeId: string) => {
+    if (!layout || swapAlternative(courses, slotId, alternativeId) === courses) return;
+    setSwaps((current) => [...current, [slotId, alternativeId]]);
+    setManualLayout(replaceInLayout(layout, slotId, alternativeId));
   };
   const dragCancel = () => {
     setActiveId(null);
@@ -213,11 +230,13 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           {skill.name} · {priorityLabels[skill.priority]}
         </span>)}
       </div>
-      <p className="text-sm">目標「{result.goal}」・從 {result.candidateCount} 門候選課中挑出 {result.courses.length} 門
+      <p className="text-sm">目標「{result.goal}」・從 {result.candidateCount} 門候選課中挑出 {courses.length} 門
         {result.transcript.excludedCourses > 0 && "・已排除 " + result.transcript.excludedCourses + " 門修過的課"}。調整學期數或學分上限會直接重排，不會重新呼叫 AI。</p>
+      {result.satisfiedGroups && result.satisfiedGroups.length > 0 && <p className="text-sm">
+        已略過你修過相近課程的項目：{result.satisfiedGroups.map(({ title, takenTitles }) => title + "（已修 " + takenTitles.join("、") + "）").join("；")}。</p>}
       <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-[var(--subtle-text)]">用課程左邊的把手拖曳，可調整學期內順序、換學期，或移進移出延伸選修；鍵盤可按空白鍵拿起、方向鍵移動。</span>
-        {manualLayout && <button type="button" onClick={() => setManualLayout(null)}
+        {manualLayout && <button type="button" onClick={discardManual}
           className="flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1.5 font-bold">
           <RotateCcw size={14} /> 重設為 AI 排序
         </button>}
@@ -232,7 +251,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
             {termWarnings(term.term).map((warning) => <WarningLine key={warning.message} warning={warning} />)}
             <DropList id={term.term} ids={layout.terms[term.term] ?? []} empty="這學期沒有排課，可以把課拖到這裡">
               {(layout.terms[term.term] ?? []).map((id) => <PathCourseCard key={id} course={courseById.get(id)} warnings={validation?.courses[id]}
-                titles={titles} openCourse={openCourse} />)}
+                titles={titles} openCourse={openCourse} swap={swapCourse} />)}
             </DropList>
           </li>)}
         </ol>
@@ -241,7 +260,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           <div className="mt-2">
             <DropList id={OVERFLOW_ID} ids={layout.overflow} empty="目前沒有延伸選修，可以把不想修的課拖到這裡">
               {layout.overflow.map((id) => <PathCourseCard key={id} course={courseById.get(id)} warnings={validation?.courses[id]} titles={titles}
-                openCourse={openCourse} explanation={explanations.get(id) ?? (manualLayout ? "已手動移到延伸選修" : undefined)} />)}
+                openCourse={openCourse} swap={swapCourse} explanation={explanations.get(id) ?? (manualLayout ? "已手動移到延伸選修" : undefined)} />)}
             </DropList>
           </div>
         </div>
@@ -274,6 +293,7 @@ function DropList({ id, ids, empty, children }: { id: string; ids: string[]; emp
 
 type CardProps = {
   course?: PathCourse;
+  swap?: (slotId: string, alternativeId: string) => void;
   titles: ReadonlyMap<string, string>;
   openCourse: (courseId: string) => void;
   explanation?: string;
@@ -281,10 +301,11 @@ type CardProps = {
 };
 
 function PathCourseCard(props: CardProps) {
-  const { course } = props;
+  const { course, swap } = props;
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: course?.id ?? "missing", disabled: !course });
   if (!course) return null;
   return <CardBody {...props} course={course} rootRef={setNodeRef} dragging={isDragging}
+    extra={course.alternatives?.length && swap ? <AlternativesPanel course={course} alternatives={course.alternatives} openCourse={props.openCourse} swap={swap} /> : null}
     style={{ transform: CSS.Translate.toString(transform), transition, opacity: isDragging ? .4 : 1 }}
     handle={<button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={"拖曳「" + course.title + "」調整順序"}
       className="mt-0.5 shrink-0 cursor-grab rounded p-0.5 text-[var(--subtle-text)] active:cursor-grabbing" style={{ touchAction: "none" }}>
@@ -292,12 +313,13 @@ function PathCourseCard(props: CardProps) {
     </button>} />;
 }
 
-function CardBody({ course, titles, openCourse, explanation, warnings, rootRef, style, dragging, handle }: CardProps & {
+function CardBody({ course, titles, openCourse, explanation, warnings, rootRef, style, dragging, handle, extra }: CardProps & {
   course: PathCourse;
   rootRef?: (node: HTMLElement | null) => void;
   style?: CSSProperties;
   dragging?: boolean;
   handle: ReactNode;
+  extra?: ReactNode;
 }) {
   return <li ref={rootRef} className="roadmap-course" data-target={course.priority === 1} data-dragging={dragging} data-warning={Boolean(warnings?.length)}
     data-course-id={course.id} style={style}>
@@ -312,5 +334,30 @@ function CardBody({ course, titles, openCourse, explanation, warnings, rootRef, 
     {course.notes.map((note) => <span key={note}>{note}</span>)}
     {explanation && <span className="font-bold">{explanation}</span>}
     {warnings?.map((warning) => <WarningLine key={warning.message} warning={warning} />)}
+    {extra}
   </li>;
+}
+
+function AlternativesPanel({ course, alternatives, openCourse, swap }: {
+  course: PathCourse;
+  alternatives: PathAlternative[];
+  openCourse: (courseId: string) => void;
+  swap: (slotId: string, alternativeId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <div className="grid gap-1.5">
+    <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}
+      className="w-fit rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-0.5 text-xs font-bold">
+      可替換 {alternatives.length}
+    </button>
+    {open && <ul className="grid gap-1.5" aria-label={"「" + course.title + "」可替換的課程"}>
+      {alternatives.map((alternative) => <li key={alternative.id} className="grid gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2" data-alternative-id={alternative.id}>
+        <button type="button" className="w-fit text-left font-bold hover:underline" onClick={() => openCourse(alternative.id)}>{alternative.title}</button>
+        <span>{alternative.credits} 學分 · {termKindLabels[alternative.term]}{alternative.department ? " · " + alternative.department : ""}</span>
+        {alternative.note && <span>{alternative.note}</span>}
+        <button type="button" onClick={() => swap(course.id, alternative.id)}
+          className="mt-0.5 w-fit rounded-lg bg-[var(--nccu)] px-2.5 py-1 text-xs font-bold text-white">改選這門</button>
+      </li>)}
+    </ul>}
+  </div>;
 }
