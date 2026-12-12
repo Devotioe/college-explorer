@@ -1,15 +1,15 @@
 "use client";
 
-import { ArrowLeft, Check, ClipboardList, Compass, Loader2, LogIn, Moon, Network, Sun, UploadCloud } from "lucide-react";
+import { ArrowLeft, Check, ClipboardList, Loader2, LogIn, Moon, Network, Sun, UploadCloud } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { initialTheme, readStoredTheme, type Theme } from "../lib/theme";
-import { mascotIconPath } from "../lib/nccu-study-profile";
+import { primaryMascot } from "../lib/nccu-study-profile";
 import { PROFILE_TABS, groupRecordsBySemester, parseProfileHash, profileHref, type ProfileTab, type RecordStatus } from "../lib/profile-records";
 import type { TranscriptLibrary } from "../lib/transcript-review";
 import { AccountMenu } from "./account-menu";
 import { AuthDialog, type Account } from "./auth-dialog";
-import { StudyProfilePanel } from "./study-profile-panel";
+import { TranscriptResult } from "./transcript-result";
 import { TranscriptDialog } from "./transcript-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
 
@@ -62,7 +62,7 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
   const active = library?.activeTranscript ?? null;
   const transcripts = library?.transcripts ?? [];
   const records = useMemo(() => groupRecordsBySemester(active?.rows ?? []), [active]);
-  const mascot = library?.profile?.departmentMascot ?? null;
+  const mascot = primaryMascot(library?.profile);
 
   const manage = async (id: string, init: RequestInit, success: string) => {
     setBusy(id);
@@ -111,7 +111,7 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
         <p className="mt-1 text-sm">登入後可以管理帳號、上傳成績單、查看修課吉祥物與修課紀錄。</p>
         <button type="button" className="primary-action mt-4" onClick={() => setAuthOpen(true)}><LogIn size={16} aria-hidden="true" />登入 / 註冊</button>
       </section> : <Tabs value={tab} onValueChange={changeTab} className="mt-5">
-        <TabsList className="profile-tabs grid h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit" aria-label="個人檔案分頁">
+        <TabsList className="profile-tabs grid h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full grid-cols-3 gap-1 sm:inline-flex sm:w-fit" aria-label="個人檔案分頁">
           {PROFILE_TABS.map(({ id, label }) => <TabsTrigger key={id} value={id} className="h-9 flex-none px-3">{label}</TabsTrigger>)}
         </TabsList>
 
@@ -164,24 +164,16 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
           </section>
         </TabsContent>
 
-        <TabsContent value="mascot" className="mt-3">
-          <section className="profile-card" aria-labelledby="profile-mascot-title">
-            <h2 id="profile-mascot-title" className="text-lg font-bold">我的吉祥物</h2>
-            {!active ? needTranscript : <>
-              {mascot && <div className="profile-mascot-art">
-                <img src={mascotIconPath(mascot.symbol, "mascot-results")} alt={mascot.label} width={160} height={160} />
-                <div><strong>{mascot.label}</strong><p className="text-sm">{mascot.name}修課最多，共 {mascot.count} 門。</p></div>
-              </div>}
-              <StudyProfilePanel profile={library?.profile ?? null} />
-              <a className="secondary-action mt-3" href={"/transcripts/" + encodeURIComponent(active.id)}><Compass size={16} aria-hidden="true" />查看完整分析</a>
-            </>}
-          </section>
-        </TabsContent>
-
         <TabsContent value="records" className="mt-3">
           <section className="profile-card" aria-labelledby="profile-records-title">
-            <h2 id="profile-records-title" className="flex items-center gap-2 text-lg font-bold"><ClipboardList size={18} aria-hidden="true" />修課紀錄</h2>
+            <h2 id="profile-records-title" className="flex items-center gap-2 text-lg font-bold"><ClipboardList size={18} aria-hidden="true" />我的修課紀錄</h2>
             {!active ? needTranscript : <>
+              <div className="profile-analysis mt-3">
+                {library?.profile
+                  ? <TranscriptResult profile={library.profile} fileName={active.fileName} homeDepartment={active.homeDepartment ?? ""} admissionYear={active.admissionYear ?? ""} />
+                  : <p className="text-sm">目前無法讀取修課分析。</p>}
+              </div>
+              <h3 className="mt-6 text-base font-bold">各學期修課紀錄</h3>
               <p className="mt-1 text-sm">資料來自使用中的成績單「{active.fileName}」。</p>
               <dl className="profile-totals mt-3">
                 <div><dt>修課數</dt><dd>{records.totals.courses}</dd></div>

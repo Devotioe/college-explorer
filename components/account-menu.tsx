@@ -1,8 +1,8 @@
 "use client";
 
-import { ClipboardList, LogIn, LogOut, PawPrint, UploadCloud, UserRound } from "lucide-react";
+import { ClipboardList, LogIn, LogOut, UploadCloud, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
-import { mascotIconPath, type NccuStudyProfile } from "../lib/nccu-study-profile";
+import { mascotIconPath } from "../lib/nccu-study-profile";
 import { ACCOUNT_MENU_ITEMS, accountInitials, type ProfileTab } from "../lib/profile-records";
 import type { Account } from "./auth-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu";
@@ -10,7 +10,6 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 const menuIcons: Record<ProfileTab, ReactNode> = {
   account: <UserRound size={16} aria-hidden="true" />,
   transcripts: <UploadCloud size={16} aria-hidden="true" />,
-  mascot: <PawPrint size={16} aria-hidden="true" />,
   records: <ClipboardList size={16} aria-hidden="true" />,
 };
 
@@ -18,7 +17,7 @@ const menuIcons: Record<ProfileTab, ReactNode> = {
 // the login / register entry (the caller opens the existing auth dialog).
 export function AccountMenu({ account, mascot, onLogin, onLogout }: {
   account: Account | null;
-  mascot?: NccuStudyProfile["departmentMascot"] | null;
+  mascot?: { symbol: string } | null;
   onLogin: () => void;
   onLogout: () => void;
 }) {

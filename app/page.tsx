@@ -45,6 +45,7 @@ import { normalizeNccuCourseCode } from "../lib/nccu-course-code.mjs";
 import type { NccuOffering } from "../lib/nccu-offerings";
 import { normalizeNccuDepartment } from "../lib/nccu-study-profile";
 import { profileHref } from "../lib/profile-records";
+import { primaryMascot } from "../lib/nccu-study-profile";
 import { filterTeacherReviewsByYear, getReviewAcademicYears, unknownReviewAcademicYear } from "../lib/review-academic-years";
 import type { ReviewDetails, TeacherReviewGroup } from "../lib/student-reviews";
 import { initialTheme, readStoredTheme, type Theme } from "../lib/theme";
@@ -469,7 +470,6 @@ export default function Home() {
     [view, selected, catalogCourses],
   );
   const studyProfile = transcriptLibrary?.profile ?? null;
-  const departmentMascot = studyProfile?.departmentMascot;
   const openCourse = (course: Course) => {
     setSelected(course);
     setCourseDetailsOpen(course);
@@ -505,7 +505,7 @@ export default function Home() {
           <button aria-label={theme === "light" ? "切換暗夜主題" : "切換亮色主題"} className="theme-toggle" onClick={toggleTheme}>
             {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}<span className="hidden lg:inline">{theme === "light" ? "暗夜" : "亮色"}</span>
           </button>
-          <AccountMenu account={account} mascot={departmentMascot} onLogin={() => setAuthPurpose("login")} onLogout={logout} />
+          <AccountMenu account={account} mascot={primaryMascot(studyProfile)} onLogin={() => setAuthPurpose("login")} onLogout={logout} />
         </div>
       </header>
 

@@ -4,17 +4,19 @@
 export const PROFILE_TABS = [
   { id: "account", label: "帳號資訊" },
   { id: "transcripts", label: "成績單" },
-  { id: "mascot", label: "我的吉祥物" },
-  { id: "records", label: "修課紀錄" },
+  { id: "records", label: "我的修課紀錄" },
 ] as const;
 export type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
 
 export const PROFILE_PATH = "/profile";
 
-// "#records" (or "records") -> "records"; anything unknown falls back to the account tab.
+// The former 我的吉祥物 tab was merged into 我的修課紀錄; old links keep working.
+const tabAliases: Record<string, ProfileTab> = { mascot: "records" };
+
+// "#records" (or "records") -> "records"; "#mascot" -> "records"; anything unknown falls back to the account tab.
 export function parseProfileHash(hash: string | null | undefined): ProfileTab {
   const id = (hash ?? "").replace(/^#/u, "").trim();
-  return PROFILE_TABS.find((tab) => tab.id === id)?.id ?? "account";
+  return PROFILE_TABS.find((tab) => tab.id === id)?.id ?? tabAliases[id] ?? "account";
 }
 
 export function profileHref(tab: ProfileTab) {
@@ -25,8 +27,7 @@ export function profileHref(tab: ProfileTab) {
 export const ACCOUNT_MENU_ITEMS = [
   { id: "account", label: "我的檔案", href: profileHref("account") },
   { id: "transcripts", label: "上傳成績單", href: profileHref("transcripts") },
-  { id: "mascot", label: "我的吉祥物", href: profileHref("mascot") },
-  { id: "records", label: "修課紀錄", href: profileHref("records") },
+  { id: "records", label: "我的修課紀錄", href: profileHref("records") },
 ] as const;
 
 // One or two characters for the avatar: the first character of a Chinese name, or the initials of

@@ -636,3 +636,8 @@ html[data-theme="dark"] .path-warning, html[data-theme="dark"] .roadmap-course .
 .profile-totals > div { border: 1px solid var(--border); border-radius: .9rem; background: var(--surface-2); padding: .6rem .8rem; }
 .profile-totals dt { color: var(--subtle-text); font-size: .75rem; }
 .profile-totals dd { font-size: 1.25rem; font-weight: 850; }
+.transcript-result-tied { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: center; gap: .75rem; padding: .75rem; }
+.transcript-result-tied > li { display: grid; justify-items: center; gap: .15rem; width: 7.5rem; text-align: center; }
+.transcript-result-tied img { width: min(100%, 7.5rem); height: auto; }
+.transcript-result-tied small { color: var(--subtle-text); font-size: .72rem; }
+.profile-analysis .transcript-result-hero { border-radius: 22px; }

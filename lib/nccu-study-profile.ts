@@ -451,3 +451,23 @@ export function buildNccuStudyProfile<T extends CatalogCourse>(rows: readonly Tr
 
   return { colleges: rankedColleges, departments: rankedDepartments, departmentMascot, courseAssignments, titles, unclassifiedCount, countedCount: seen.size };
 }
+
+export type MascotEntry = { name: string; count: number; label: string; symbol: string };
+
+// The mascots to show for a study profile, decided only from the course records (department
+// counts), never from the student's home department: the leading department's mascot, or, when
+// several departments share the top count, all of their mascots side by side.
+export function profileMascots(profile: Pick<NccuStudyProfile, "departments"> | null | undefined): MascotEntry[] {
+  const departments = profile?.departments ?? [];
+  if (!departments.length) return [];
+  const top = departments[0].count;
+  return departments.filter(({ count }) => count === top).flatMap(({ name, count }) => {
+    const character = departmentMascots[name];
+    return character ? [{ name, count, ...character }] : [];
+  });
+}
+
+// The avatar shows the first of them.
+export function primaryMascot(profile: Pick<NccuStudyProfile, "departments"> | null | undefined): MascotEntry | null {
+  return profileMascots(profile)[0] ?? null;
+}
