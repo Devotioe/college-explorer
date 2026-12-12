@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { validateCourseSelection } from "../lib/ai-learning-path.ts";
 import {
-  PRESET_ALTERNATIVE_NOTE, buildTextStats, clusterSimilarCourses, compareTitles, courseGoalText, mergePresetAlternatives, parseCourseTitle,
+  PRESET_ALTERNATIVE_NOTE, buildBanList, buildTextStats, clusterSimilarCourses, compareTitles, courseGoalText, dropBannedCourses, mergePresetAlternatives, parseCourseTitle,
   planCandidateSlots, textSimilarity,
 } from "../lib/ai-learning-path-groups.ts";
 
@@ -82,28 +82,50 @@ test("title match with weak evidence is a possible pair, not a group", () => {
   assert.equal(loose.pairs[0].verdict, "none");
 });
 
-test("a taken course satisfies its whole group and slots keep the best-ranked member", () => {
+test("slots keep the best-ranked member of a group as the representative", () => {
   const clusters = { groups: [["p1", "p2", "p3"], ["h1", "h2"]], pairs: [] };
-  const title = (id) => id.toUpperCase();
-  const result = planCandidateSlots(["x", "h2", "p2", "h1", "y"], new Set(["p1"]), clusters, title);
-  assert.deepEqual(result.slots, [{ id: "x", alternatives: [] }, { id: "h2", alternatives: ["h1"] }, { id: "y", alternatives: [] }]);
-  assert.deepEqual(result.satisfied, [{ title: "P2", takenTitles: ["P1"] }]);
+  const result = planCandidateSlots(["x", "h2", "p2", "h1", "y"], clusters);
+  assert.deepEqual(result.slots, [{ id: "x", alternatives: [] }, { id: "h2", alternatives: ["h1"] }, { id: "p2", alternatives: [] }, { id: "y", alternatives: [] }]);
 });
 
-test("possible pairs become hints between slots and toward taken courses, never within a slot", () => {
+test("possible pairs become hints between slots, never within a slot or toward missing courses", () => {
   const clusters = {
     groups: [["a", "a2"]],
     pairs: [
       { a: "a", b: "a2", titles: "same", score: 0.5, verdict: "group" },
       { a: "a2", b: "b", titles: "alike", score: 0.1, verdict: "possible" },
-      { a: "b", b: "t", titles: "alike", score: null, verdict: "possible" },
       { a: "b", b: "gone", titles: "alike", score: null, verdict: "possible" },
       { a: "a", b: "a2", titles: "same", score: 0.1, verdict: "possible" },
     ],
   };
-  const { hints } = planCandidateSlots(["a", "a2", "b"], new Set(["t"]), clusters, (id) => id);
+  const { hints } = planCandidateSlots(["a", "a2", "b"], clusters);
   assert.deepEqual(hints.get("a"), ["b"]);
-  assert.deepEqual([...hints.get("b")].sort(), ["a", "t"]);
+  assert.deepEqual(hints.get("b"), ["a"]);
+});
+
+test("ban list: taken courses and direct high-confidence equivalents of taken courses", () => {
+  const pairs = [
+    { a: "c1", b: "t1", verdict: "group" },
+    { a: "t2", b: "c1", verdict: "group" },
+    { a: "c2", b: "t1", verdict: "possible" },
+    { a: "c3", b: "c1", verdict: "group" },
+    { a: "c4", b: "c5", verdict: "group" },
+    { a: "t1", b: "t2", verdict: "group" },
+  ];
+  const banned = buildBanList(["c1", "c2", "c3", "c4", "c5", "t3"], new Set(["t1", "t2", "t3"]), pairs);
+  assert.deepEqual([...banned.keys()].sort(), ["c1", "t3"]);
+  assert.deepEqual(banned.get("c1"), { id: "c1", kind: "equivalent", takenIds: ["t1", "t2"] });
+  assert.equal(banned.get("t3").kind, "taken");
+  assert.equal(buildBanList(["c1"], new Set(), pairs).size, 0);
+});
+
+test("banned courses never survive in a selection or in alternatives", () => {
+  const selection = [
+    { courseId: "a", alternatives: [{ courseId: "x", note: "" }, { courseId: "b", note: "" }] },
+    { courseId: "x", alternatives: [] },
+  ];
+  const result = dropBannedCourses(selection, new Set(["x"]));
+  assert.deepEqual(result, [{ courseId: "a", alternatives: [{ courseId: "b", note: "" }] }]);
 });
 
 test("preset alternatives are added after the model's choice and the cap applies", () => {

@@ -3,7 +3,10 @@
 // and rerun on the client when the user changes the number of semesters.
 
 export type PathTermKind = "fall" | "spring" | "either" | "unknown";
-export type PathSkill = { name: string; keywords: string[]; priority: number };
+export const SKILL_LEVELS = ["入門", "有基礎", "進階"] as const;
+export type SkillLevel = (typeof SKILL_LEVELS)[number];
+// level: where the student stands in this skill now; levelBasis: the one-line evidence for it.
+export type PathSkill = { name: string; keywords: string[]; priority: number; level?: SkillLevel; levelBasis?: string };
 export type PathAlternativeChoice = { courseId: string; note: string };
 export type PathSelection = {
   courseId: string; skill: string; reason: string; orderReason: string; dependsOn: string[]; priority: number;
@@ -43,6 +46,8 @@ export const skillPlanSchema = schemaObject({
     name: { type: "string" },
     keywords: { type: "array", items: { type: "string" } },
     priority: { type: "integer", enum: [1, 2, 3] },
+    current_level: { type: "string", enum: [...SKILL_LEVELS] },
+    level_basis: { type: "string" },
   }) },
 });
 
@@ -62,6 +67,9 @@ export const skillPlanInstructions = [
   "你是大學選課顧問。把學生的學習目標拆成 2 到 6 項需要具備的能力。",
   "每項能力提供 3 到 8 個用來搜尋課程的關鍵字，同時包含繁體中文和英文，例如課名常見用詞（程式設計、資料結構、資料庫、人機互動）與英文術語。",
   "能力 name 一律只用繁體中文，不要附英文或括號註解（英文術語只放在 keywords）。關鍵字要是課程名稱或課綱可能出現的詞，不要寫完整句子。priority 1 代表核心必備，2 代表重要，3 代表加分延伸。",
+  "輸入可能附上「學生背景」：已修課程（課名與成績）和學生自己填的問卷。請據此為每項能力判斷學生目前的程度 current_level：入門（幾乎沒接觸過）、有基礎（修過或做過入門到中階內容）、進階（已有深入或實作經驗）。已修課程是客觀證據，和問卷衝突時以已修課程為準；問卷用來補足沒有修課紀錄的部分。成績偏低（例如 70 分以下）的相關課只能算勉強有基礎。沒有任何背景資料時一律填「入門」。",
+  "level_basis 用繁體中文一句話寫判斷依據，盡量點出具體的已修課名或問卷答案，例如「修過程式設計與計算機程式設計（一），成績 85 以上」或「問卷填寫沒接觸過」；沒有資料時寫「沒有已修課程或問卷資料，先從入門開始」。",
+  "關鍵字要對應學生目前程度的下一步：有基礎或進階的能力，關鍵字不要放入門、概論、基礎類的課名，改放中階以上的課名（例如已會程式設計就找資料結構、物件導向、軟體工程）。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
 
@@ -71,7 +79,8 @@ export const courseSelectionInstructions = [
   "請主動找出候選課程中功能相近、內容高度重疊而可以互相替代的課，視為同一組：每組只把最適合的一門放進 courses，其他組員放進這門課的 alternatives。例如「程式設計」「計算機程式設計（一）」「程式設計概論」「基礎程式設計」是同一組；同名但不同系開的課、同一能力的入門課通常也是同一組。候選課程很多時，通常會有好幾組。",
   "alternatives 每一項填候選課程的 course_id，以及 note：用繁體中文一句話說明這門課和主要課的差異或為什麼可以替換。alternatives 只能放候選課程的 id，不可放已經在 courses 裡的課，同一門課也不能出現在兩門課的 alternatives。沒有可替換的課就留空陣列。",
   "候選課程中的 same_slot_alternatives 是系統已確認和這門課可以替換的課名，不需要你處理，也不要把這些課選進 courses。possible_substitutes 是名稱相近、但系統不確定是否可替換的其他候選課或已修過的課（id 與課名）：請對照雙方的課程目標（objectives）判斷，若內容相近可以替換，就只把最適合的一門放進 courses，其他放進它的 alternatives；若內容其實不同（例如不同程度或不同主題）就都可以選。",
-  "候選課程中標示 already_taken 的是學生已經修過的課，絕對不可放進 courses。如果一門你想選的課和某門 already_taken 的課功能相近（例如學生修過「程式設計」，你又想選「程式設計概論」），仍然把想選的那門放進 courses，並把 already_taken 的課放進它的 alternatives（note 寫「你已修過」），系統會據此認定學生已具備這項能力而略過該組。",
+  "輸入中的「已修課程背景」只供你了解學生的程度，唯讀，不可放進 courses 或 alternatives（候選清單已經排除學生修過、以及和修過的課重複的課）。請依背景跳過學生已經會的基礎，從合適的程度開始：能力清單裡 level 為「有基礎」的能力，不要選入門、概論類的課；「進階」的能力選進階或專題實作類的課；「入門」的能力則從基礎課開始。",
+  "輸入中的「學生偏好」若有寫，請參考：偏理論就多選觀念與方法類課程，偏實作就多選專題、應用類課程；想輕鬆就選 6 到 8 門，可以很硬就選 10 到 12 門。這些只是偏好，不可違反其他規則。",
   "skill 填該課主要對應的能力名稱，必須與能力清單中的名稱完全相同（繁體中文）。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
   "courses 陣列請依建議修讀的先後順序排列（基礎在前、進階與整合在後）。",
   "order_reason 用繁體中文一句話說明這門課在整條路徑的先後順序中為什麼放在這個位置，著重先後與依賴關係，例如「需先具備程式設計基礎」「為後續資料庫與專案實作打底」「整合前面所學做出完整作品」。不要寫具體的學期或學年，因為實際學期由系統另外排定；也不要重複 reason 的內容。",
@@ -104,7 +113,8 @@ export function validateSkillPlan(value: unknown): PathSkill[] {
       .map((keyword) => clean(keyword, 40)).filter((keyword) => keyword.length >= 2))].slice(0, MAX_KEYWORDS);
     if (!keywords.length) keywords.push(name);
     names.add(name);
-    skills.push({ name, keywords, priority: clampPriority(item.priority) });
+    const level = SKILL_LEVELS.find((candidate) => candidate === item.current_level);
+    skills.push({ name, keywords, priority: clampPriority(item.priority), ...(level ? { level, levelBasis: clean(item.level_basis, 120) } : {}) });
     if (skills.length === MAX_SKILLS) break;
   }
   return skills.sort((left, right) => left.priority - right.priority);

@@ -177,42 +177,59 @@ export function clusterSimilarCourses(courses: readonly GroupCourse[], stats: Te
 }
 
 export type CandidateSlot = { id: string; alternatives: string[] };
-export type SatisfiedSlot = { title: string; takenTitles: string[] };
+export type BanReason = { id: string; kind: "taken" | "equivalent"; takenIds: string[] };
 
-// Turns clusters into LLM slots. "ordered" lists the candidate ids best first, so the first member
-// of a group is the representative. A group containing a course the student already took is
-// satisfied: its remaining members leave the candidate list. "hints" maps a slot to other slots
-// or taken courses whose titles match without enough evidence, for the model to decide.
-export function planCandidateSlots(ordered: readonly string[], takenIds: ReadonlySet<string>, clusters: Pick<CourseClusters, "groups" | "pairs">, titleOf: (id: string) => string) {
+// The ban list is built before the model runs: a candidate is banned when the student took it, or
+// when a taken course is judged equivalent in the high-confidence band (similar title AND agreeing
+// goals/topics). Only direct pairs count, so a chain of look-alikes cannot ban an unrelated course.
+export function buildBanList(candidateIds: readonly string[], takenIds: ReadonlySet<string>, pairs: readonly Pick<PairResult, "a" | "b" | "verdict">[]) {
+  const banned = new Map<string, BanReason>();
+  const candidates = new Set(candidateIds);
+  for (const id of candidateIds) if (takenIds.has(id)) banned.set(id, { id, kind: "taken", takenIds: [id] });
+  for (const { a, b, verdict } of pairs) {
+    if (verdict !== "group") continue;
+    for (const [candidate, taken] of [[a, b], [b, a]] as const) {
+      if (!candidates.has(candidate) || !takenIds.has(taken) || takenIds.has(candidate)) continue;
+      const reason = banned.get(candidate) ?? { id: candidate, kind: "equivalent" as const, takenIds: [] };
+      if (!reason.takenIds.includes(taken)) reason.takenIds.push(taken);
+      banned.set(candidate, reason);
+    }
+  }
+  return banned;
+}
+
+// Last line of defence after the model answered: nothing banned may stay in the path or in an
+// alternatives list.
+export function dropBannedCourses<T extends { courseId: string; alternatives: { courseId: string }[] }>(selection: readonly T[], banned: ReadonlySet<string>): T[] {
+  return selection.filter(({ courseId }) => !banned.has(courseId))
+    .map((item) => ({ ...item, alternatives: item.alternatives.filter(({ courseId }) => !banned.has(courseId)) }));
+}
+
+// Turns clusters into LLM slots. "ordered" lists the candidate ids best first (banned ones already
+// removed), so the first member of a group is the representative. "hints" maps a slot to other
+// slots whose titles match without enough evidence, for the model to decide.
+export function planCandidateSlots(ordered: readonly string[], clusters: Pick<CourseClusters, "groups" | "pairs">) {
   const memberGroup = new Map<string, string[]>();
   for (const group of clusters.groups) for (const id of group) memberGroup.set(id, group);
   const slots: CandidateSlot[] = [];
-  const satisfied: SatisfiedSlot[] = [];
   const seen = new Set<string>();
   for (const id of ordered) {
     if (seen.has(id)) continue;
     const group = memberGroup.get(id);
-    if (!group) { slots.push({ id, alternatives: [] }); seen.add(id); continue; }
-    const members = ordered.filter((candidate) => group.includes(candidate));
+    const members = group ? ordered.filter((candidate) => group.includes(candidate)) : [id];
     members.forEach((member) => seen.add(member));
-    const taken = group.filter((member) => takenIds.has(member));
-    if (taken.length) satisfied.push({ title: titleOf(members[0]), takenTitles: taken.map(titleOf) });
-    else slots.push({ id: members[0], alternatives: members.slice(1) });
+    slots.push({ id: members[0], alternatives: members.slice(1) });
   }
   const slotOf = new Map(slots.flatMap(({ id, alternatives }) => [id, ...alternatives].map((member) => [member, id] as const)));
   const hints = new Map<string, Set<string>>();
-  const addHint = (slot: string, other: string) => {
-    if (slot !== other) hints.set(slot, (hints.get(slot) ?? new Set()).add(other));
-  };
   for (const { a, b, verdict } of clusters.pairs) {
-    if (verdict !== "possible") continue;
     const left = slotOf.get(a);
     const right = slotOf.get(b);
-    if (left && right) { addHint(left, right); addHint(right, left); }
-    else if (left && takenIds.has(b)) addHint(left, b);
-    else if (right && takenIds.has(a)) addHint(right, a);
+    if (verdict !== "possible" || !left || !right || left === right) continue;
+    hints.set(left, (hints.get(left) ?? new Set()).add(right));
+    hints.set(right, (hints.get(right) ?? new Set()).add(left));
   }
-  return { slots, satisfied, hints: new Map([...hints].map(([slot, others]) => [slot, [...others]])) };
+  return { slots, hints: new Map([...hints].map(([slot, others]) => [slot, [...others]])) };
 }
 
 export const PRESET_ALTERNATIVE_NOTE = "課名相近且課程目標相似，內容可以互相替換";
