@@ -9,6 +9,7 @@ npm run start -- --port 8787
 node tests/load/load.mjs <情境> [併發數=10] [秒數=10]   # 例：node tests/load/load.mjs semantic 50 10
 node tests/load/checks.mjs                            # 併發與異常輸入檢查（會清掉再重新匯入本機課程）
 node tests/load/bootstrap-herd.mjs 30 5               # 模擬多人同時在課程資料不完整時開首頁
+bash tests/load/repro.sh                              # 重現報告的 3 個嚴重問題（會清掉再重新匯入本機課程）
 ```
 
 `load.mjs` 輸出每秒請求數、p50／p90／p99 延遲與狀態碼分布。情境清單在 `scenarios.mjs`。
