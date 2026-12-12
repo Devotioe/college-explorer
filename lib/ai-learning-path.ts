@@ -4,10 +4,10 @@
 
 export type PathTermKind = "fall" | "spring" | "either" | "unknown";
 export type PathSkill = { name: string; keywords: string[]; priority: number };
-export type PathSelection = { courseId: string; skill: string; reason: string; dependsOn: string[]; priority: number };
+export type PathSelection = { courseId: string; skill: string; reason: string; orderReason: string; dependsOn: string[]; priority: number };
 export type PathCourse = {
   id: string; code: string; title: string; credits: number; department: string; level?: string;
-  skill: string; reason: string; priority: number; dependsOn: string[]; term: PathTermKind; notes: string[];
+  skill: string; reason: string; orderReason?: string; priority: number; dependsOn: string[]; term: PathTermKind; notes: string[];
 };
 export type PathTerm = { term: string; label: string };
 export type PathOverflowReason = "semesters" | "credits" | "term" | "prerequisite";
@@ -39,6 +39,7 @@ export const courseSelectionSchema = schemaObject({
     course_id: { type: "string" },
     skill: { type: "string" },
     reason: { type: "string" },
+    order_reason: { type: "string" },
     depends_on: { type: "array", items: { type: "string" } },
     priority: { type: "integer", enum: [1, 2, 3] },
   }) },
@@ -47,7 +48,7 @@ export const courseSelectionSchema = schemaObject({
 export const skillPlanInstructions = [
   "你是大學選課顧問。把學生的學習目標拆成 2 到 6 項需要具備的能力。",
   "每項能力提供 3 到 8 個用來搜尋課程的關鍵字，同時包含繁體中文和英文，例如課名常見用詞（程式設計、資料結構、資料庫、人機互動）與英文術語。",
-  "關鍵字要是課程名稱或課綱可能出現的詞，不要寫完整句子。priority 1 代表核心必備，2 代表重要，3 代表加分延伸。",
+  "能力 name 一律只用繁體中文，不要附英文或括號註解（英文術語只放在 keywords）。關鍵字要是課程名稱或課綱可能出現的詞，不要寫完整句子。priority 1 代表核心必備，2 代表重要，3 代表加分延伸。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
 
@@ -55,7 +56,9 @@ export const courseSelectionInstructions = [
   "你是大學選課顧問。根據學生的學習目標、能力清單與候選課程，挑出能組成學習路徑的課程。",
   "只能從候選課程的 id 中挑選，不可自行新增課程。挑 6 到 12 門，以能直接幫助達成目標的課為主，關聯薄弱的課不要選。",
   "避免內容重複的課：同名但不同系開的課只選一門；不同程度或不同系的同一門入門課（例如多門「程式設計」「基礎程式設計」「計算機程式」）也只選最適合的一門。",
-  "skill 填該課主要對應的能力名稱。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
+  "skill 填該課主要對應的能力名稱，必須與能力清單中的名稱完全相同（繁體中文）。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
+  "courses 陣列請依建議修讀的先後順序排列（基礎在前、進階與整合在後）。",
+  "order_reason 用繁體中文一句話說明這門課在整條路徑的先後順序中為什麼放在這個位置，著重先後與依賴關係，例如「需先具備程式設計基礎」「為後續資料庫與專案實作打底」「整合前面所學做出完整作品」。不要寫具體的學期或學年，因為實際學期由系統另外排定；也不要重複 reason 的內容。",
   "depends_on 只填同樣被你挑選、而且在內容上必須先修完才能修這門課的課程 id（例如先學程式設計基礎才能修物件導向）。不要把所有課程串成一條建議順序，大多數課應留空陣列。沒有就留空陣列。",
   "priority 1 為核心、2 為重要、3 為延伸。reason 使用繁體中文。",
   "依指定 JSON schema 回傳。",
@@ -102,6 +105,7 @@ export function validateCourseSelection(value: unknown, candidateIds: ReadonlySe
       courseId,
       skill: skillNames.has(skill) ? skill : skills[0]?.name ?? skill,
       reason: clean(item.reason, 240),
+      orderReason: clean(item.order_reason, 160),
       dependsOn: (Array.isArray(item.depends_on) ? item.depends_on : []).map((id) => clean(id, 80)),
       priority: clampPriority(item.priority),
     });

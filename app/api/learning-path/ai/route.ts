@@ -156,7 +156,7 @@ export async function POST(request: Request) {
       if (term === "unknown") notes.push("近年沒有開課紀錄，開課學期待確認");
       return {
         id: course.id, code: course.code, title: course.titleZh, credits: Number(course.credits) || 0, department: course.department,
-        level: course.level, skill: item.skill, reason: item.reason, priority: item.priority, dependsOn: [...dependsOn], term, notes,
+        level: course.level, skill: item.skill, reason: item.reason, orderReason: item.orderReason, priority: item.priority, dependsOn: [...dependsOn], term, notes,
       };
     });
 

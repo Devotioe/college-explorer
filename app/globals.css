@@ -603,3 +603,8 @@ html[data-theme="dark"] .plan-conflict-label { color: #ff98a6; }
   .map-node-code { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; } }
+
+.path-warning, .roadmap-course .path-warning { color: #b45309; }
+html[data-theme="dark"] .path-warning, html[data-theme="dark"] .roadmap-course .path-warning { color: #f5b74a; }
+.path-drop[data-over="true"] { outline: 2px dashed var(--nccu); outline-offset: 2px; border-radius: .5rem; }
+.roadmap-course[data-warning="true"] { border-color: #b45309; }
