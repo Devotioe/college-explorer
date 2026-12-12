@@ -428,7 +428,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - API：`POST /api/learning-path/ai`，body 為 `{ goal, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
 - 前端：`components/ai-learning-path.tsx`。結果存在 localStorage（`course-compass-ai-learning-path`）。改學期數或學分上限時只在瀏覽器重跑 `scheduleLearningPath`，不會再呼叫 LLM。
 - 已修課程：從登入者目前分析來源的成績單（`readTranscriptLibrary`）取得，用 `getCourseTranscriptStatuses` 對應課號與課名。及格、抵免，以及研究所課程有成績的課會排除，大學部不及格的課仍可推薦。不同系開的同名平行課程也一併排除。未登入或沒有匯入成績時不排除任何課。
-- 開課學期推測：歷年紀錄只有上學期就是「通常上學期開」，只有下學期就是「通常下學期開」，兩者都有則視為都可（某一邊少於另一邊四分之一時視為只開另一邊）；沒有紀錄則標為待確認並視為都可。
+- 開課學期推測：課程目錄與下學期開課快照只涵蓋部分下學期開課，只在上學期有紀錄不代表下學期不開，因此只有上學期紀錄、或上下學期都有紀錄的課都視為「開課學期不限」；只有下學期紀錄（或下學期紀錄至少是上學期的 4 倍）才視為「通常下學期開」；沒有紀錄則標為待確認並視為都可。
 - 下一個學期：8 月到隔年 1 月規劃下學期（例如 2026/12 → 115-2），2 到 7 月規劃下一學年上學期。
 - 學校：v1 只支援政大。成績匯入目前只支援政大，所以有成績的使用者一律以政大推薦；其他學校的請求會回 400。
 - 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM。

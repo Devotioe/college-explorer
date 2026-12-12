@@ -40,7 +40,9 @@ class UpstreamError extends Error {
   constructor(message: string, readonly code: string, readonly status?: number) { super(message); }
 }
 
-async function requestStructured(instructions: string, input: string, name: string, schema: Record<string, unknown>, signal: AbortSignal) {
+type TokenUsage = { input: number; output: number; model: string };
+
+async function requestStructured(instructions: string, input: string, name: string, schema: Record<string, unknown>, signal: AbortSignal, usage: TokenUsage[]) {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + env.OPENAI_API_KEY },
@@ -64,7 +66,9 @@ async function requestStructured(instructions: string, input: string, name: stri
     console.error("AI learning path request failed", response?.status, detail.slice(0, 300));
     throw new UpstreamError("AI 服務暫時無法使用，請稍後再試。", "AI_UNAVAILABLE", response?.status);
   }
-  const text = extractOutputText(await response.json().catch(() => null));
+  const payload = await response.json().catch(() => null) as { usage?: { input_tokens?: number; output_tokens?: number }; model?: string } | null;
+  if (payload?.usage) usage.push({ input: payload.usage.input_tokens ?? 0, output: payload.usage.output_tokens ?? 0, model: payload.model ?? "" });
+  const text = extractOutputText(payload);
   try {
     return text ? JSON.parse(text) as unknown : null;
   } catch {
@@ -110,10 +114,11 @@ export async function POST(request: Request) {
   const isTaken = (course: CatalogCourse) => taken.ids.has(course.id) || taken.titles.has(titleKey(course.title));
   const available = index.filter(({ course }) => !isTaken(course));
   const signal = AbortSignal.timeout(60_000);
+  const usage: TokenUsage[] = [];
 
   try {
     // Step A: goal -> skills and search keywords.
-    const skills = validateSkillPlan(await requestStructured(skillPlanInstructions, "學習目標：" + goal, "learning_path_skills", skillPlanSchema, signal));
+    const skills = validateSkillPlan(await requestStructured(skillPlanInstructions, "學習目標：" + goal, "learning_path_skills", skillPlanSchema, signal, usage));
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
 
     // Step B: deterministic retrieval with the existing course index.
@@ -132,7 +137,7 @@ export async function POST(request: Request) {
       "能力清單：" + JSON.stringify(skills),
       "候選課程（每行一門 JSON）：",
       candidateText,
-    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal), new Set(candidates.map(({ course }) => course.id)), skills);
+    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), new Set(candidates.map(({ course }) => course.id)), skills);
     if (!selection.length) return NextResponse.json({ error: "AI 沒有挑出可用的課程，請換個說法再試。", skills }, { status: 422 });
 
     // Official prerequisites from the syllabus also order the selected courses.
@@ -160,6 +165,11 @@ export async function POST(request: Request) {
       goal, school: "NCCU", startTerm: terms[0].term, semesters, creditCap, skills, courses: pathCourses,
       plan: scheduleLearningPath(pathCourses, terms, creditCap),
       candidateCount: candidates.length,
+      usage: {
+        calls: usage,
+        inputTokens: usage.reduce((sum, item) => sum + item.input, 0),
+        outputTokens: usage.reduce((sum, item) => sum + item.output, 0),
+      },
       transcript: { signedIn: taken.signedIn, rows: taken.rows, excludedCourses: index.length - available.length },
     });
   } catch (error) {

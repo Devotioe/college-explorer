@@ -53,9 +53,11 @@ export const skillPlanInstructions = [
 
 export const courseSelectionInstructions = [
   "你是大學選課顧問。根據學生的學習目標、能力清單與候選課程，挑出能組成學習路徑的課程。",
-  "只能從候選課程的 id 中挑選，不可自行新增課程。挑 6 到 16 門，避免內容重複的課（例如同名但不同系開的課只選一門）。",
+  "只能從候選課程的 id 中挑選，不可自行新增課程。挑 6 到 12 門，以能直接幫助達成目標的課為主，關聯薄弱的課不要選。",
+  "避免內容重複的課：同名但不同系開的課只選一門；不同程度或不同系的同一門入門課（例如多門「程式設計」「基礎程式設計」「計算機程式」）也只選最適合的一門。",
   "skill 填該課主要對應的能力名稱。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
-  "depends_on 只填同樣被你挑選、且內容上應該先修的課程 id，沒有就留空陣列。priority 1 為核心、2 為重要、3 為延伸。",
+  "depends_on 只填同樣被你挑選、而且在內容上必須先修完才能修這門課的課程 id（例如先學程式設計基礎才能修物件導向）。不要把所有課程串成一條建議順序，大多數課應留空陣列。沒有就留空陣列。",
+  "priority 1 為核心、2 為重要、3 為延伸。reason 使用繁體中文。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
 
@@ -183,16 +185,16 @@ export function inferOfferingTerm(offeredTerms: readonly string[] | null | undef
     else if (semester === "2") spring += 1;
   }
   if (!fall && !spring) return "unknown";
-  if (fall && spring) {
-    if (fall >= spring * 4) return "fall";
-    if (spring >= fall * 4) return "spring";
-    return "either";
-  }
-  return fall ? "fall" : "spring";
+  // The catalog and the spring snapshots only cover part of the spring offerings, so a
+  // course recorded only in fall semesters may still run in spring: treat it as either.
+  // A course recorded only in spring is positive evidence that it is spring-only.
+  if (!fall) return "spring";
+  if (spring && spring >= fall * 4) return "spring";
+  return "either";
 }
 
 export const termKindLabels: Record<PathTermKind, string> = {
-  fall: "通常上學期開", spring: "通常下學期開", either: "上下學期都有開", unknown: "開課學期待確認",
+  fall: "通常上學期開", spring: "通常下學期開", either: "開課學期不限", unknown: "開課學期待確認",
 };
 
 // The next semester students can still plan for. NCCU's academic year starts in August

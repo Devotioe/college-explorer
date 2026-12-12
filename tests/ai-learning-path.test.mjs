@@ -42,10 +42,12 @@ test("drops course ids outside the candidate set and dependencies that were not 
 });
 
 test("infers the usual offering semester from history", () => {
-  assert.equal(inferOfferingTerm(["115-1", "114-1", "113-1"]), "fall");
+  // Fall-only history is not evidence of a fall-only course because spring snapshots are partial.
+  assert.equal(inferOfferingTerm(["115-1", "114-1", "113-1"]), "either");
   assert.equal(inferOfferingTerm(["114-2", "113-2"]), "spring");
   assert.equal(inferOfferingTerm(["115-1", "114-2", "114-1", "113-2"]), "either");
-  assert.equal(inferOfferingTerm(["115-1", "114-1", "113-1", "112-1", "111-1", "113-2"]), "fall");
+  assert.equal(inferOfferingTerm(["115-1", "114-1", "113-1", "112-1", "111-1", "113-2"]), "either");
+  assert.equal(inferOfferingTerm(["114-2", "113-2", "112-2", "111-2", "115-1"]), "spring");
   assert.equal(inferOfferingTerm(["近五年無開課紀錄"]), "unknown");
   assert.equal(inferOfferingTerm(undefined), "unknown");
 });
