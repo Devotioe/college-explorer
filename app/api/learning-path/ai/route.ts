@@ -2,10 +2,13 @@ import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
 import seed from "../../../../data/course-seed.json";
 import {
-  DEFAULT_CREDIT_CAP, collectCandidates, dropSatisfiedGroups, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
+  DEFAULT_CREDIT_CAP, MAX_ALTERNATIVES, collectCandidates, dropSatisfiedGroups, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
   nextNccuTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath, skillPlanInstructions, skillPlanSchema,
   isCompletedGrade, titleKey, validateCourseSelection, validateSkillPlan, type PathAlternative, type PathCourse,
 } from "../../../../lib/ai-learning-path";
+import {
+  buildTextStats, clusterSimilarCourses, courseGoalText, mergePresetAlternatives, planCandidateSlots, type GroupCourse, type TextStats,
+} from "../../../../lib/ai-learning-path-groups";
 import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
 import { indexRecommendationCourses, recommendCourses } from "../../../../lib/course-recommendations";
 import { getCurrentPasswordUser } from "../../../../lib/password-auth";
@@ -14,6 +17,7 @@ import { readTranscriptLibrary } from "../../../../lib/transcript-library";
 type SeedCourse = (typeof seed.records)[number]["course"];
 type CatalogCourse = SeedCourse & { title: string; teacher: string };
 
+let goalStats: TextStats | undefined;
 let catalog: { courses: Map<string, CatalogCourse>; index: ReturnType<typeof indexRecommendationCourses<CatalogCourse>> } | undefined;
 
 function buildCatalog() {
@@ -126,32 +130,63 @@ export async function POST(request: Request) {
     const candidates = collectCandidates(skills, courses, (query) => recommendCourses(query, available));
     if (!candidates.length) return NextResponse.json({ error: "找不到和這個目標相關、而且你還沒修過的政大課程。", skills }, { status: 404 });
 
+    // Pre-grouping: courses with similar titles are compared by goals and topics (no LLM). Groups
+    // become one slot, groups the student already has a course in are satisfied, and unclear
+    // title matches are passed to the model as hints with their goals.
+    const toGroupCourse = (course: CatalogCourse): GroupCourse => ({
+      id: course.id, title: course.titleZh, goals: course.objectives, description: course.description, program: course.level, topics: course.topics,
+    });
+    const takenCourseIds = new Set(takenIndex.map(({ course }) => course.id));
+    const clusters = clusterSimilarCourses([...candidates.map(({ course }) => toGroupCourse(course)), ...takenIndex.map(({ course }) => toGroupCourse(course))], goalStats ??= buildTextStats(
+      [...courses.values()].map((course) => courseGoalText({ goals: course.objectives, description: course.description }))));
+    const titleOf = (id: string) => courses.get(id)?.titleZh ?? id;
+    const { slots, satisfied: preSatisfied, hints } = planCandidateSlots(candidates.map(({ course }) => course.id), takenCourseIds, clusters, titleOf);
+    if (!slots.length) {
+      return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, satisfiedGroups: preSatisfied }, { status: 422 });
+    }
+
     // Courses the student already took that look like the goal are listed too, flagged, so the
     // model can tell when a candidate repeats something already learned.
     const takenCandidates = takenIndex.length
       ? collectCandidates(skills, courses, (query) => recommendCourses(query, takenIndex), { limit: 12, perKeyword: 6 }) : [];
-    const describe = ({ course, skills: matched }: (typeof candidates)[number], alreadyTaken: boolean) => JSON.stringify({
-      id: course.id, title: course.titleZh, titleEn: course.titleEn, department: course.department, credits: course.credits,
-      level: course.level, topics: course.topics, prerequisites: course.prerequisites === "無先修設定" ? "" : course.prerequisites,
-      description: (course.description ?? "").slice(0, alreadyTaken ? 120 : 280), objectives: (course.objectives ?? "").slice(0, alreadyTaken ? 0 : 200),
-      matchedSkills: matched, ...(alreadyTaken ? { already_taken: true } : {}),
+    const matchedSkills = new Map(candidates.map(({ course, skills: matched }) => [course.id, matched]));
+    const hintedTaken = new Set([...hints.values()].flat().filter((id) => takenCourseIds.has(id)));
+    const takenLineIds = [...new Set([...takenCandidates.map(({ course }) => course.id), ...hintedTaken])];
+    // Goals are only sent where they are needed to decide: slots with look-alikes and the hinted courses.
+    const withGoals = new Set([...slots.filter(({ id, alternatives }) => alternatives.length || hints.has(id)).map(({ id }) => id), ...hintedTaken]);
+    const line = (course: CatalogCourse, extra: Record<string, unknown>) => JSON.stringify({
+      id: course.id, title: course.titleZh, credits: course.credits, topics: course.topics,
+      ...(course.prerequisites && course.prerequisites !== "無先修設定" ? { prerequisites: course.prerequisites.slice(0, 120) } : {}),
+      description: (course.description ?? "").slice(0, 160),
+      ...(withGoals.has(course.id) ? { objectives: (course.objectives ?? "").slice(0, 240) } : {}), ...extra,
     });
-    const candidateText = [...candidates.map((candidate) => describe(candidate, false)), ...takenCandidates.map((candidate) => describe(candidate, true))].join("\n");
-    const takenCandidateIds = new Set(takenCandidates.map(({ course }) => course.id));
-    const selection = validateCourseSelection(await requestStructured(courseSelectionInstructions, [
+    const candidateText = [
+      ...slots.map(({ id, alternatives }) => line(courses.get(id)!, {
+        matchedSkills: matchedSkills.get(id),
+        ...(alternatives.length ? { same_slot_alternatives: alternatives.map(titleOf) } : {}),
+        ...(hints.has(id) ? { possible_substitutes: hints.get(id)!.map((other) => ({ id: other, title: titleOf(other) })) } : {}),
+      })),
+      ...takenLineIds.map((id) => line(courses.get(id)!, { already_taken: true })),
+    ].join("\n");
+    const presets = new Map(slots.filter(({ alternatives }) => alternatives.length).map(({ id, alternatives }) => [id, alternatives]));
+    const primaryIds = new Set([...slots.map(({ id }) => id), ...takenLineIds]);
+    const alternativePool = new Set([...primaryIds, ...slots.flatMap(({ alternatives }) => alternatives)]);
+    const modelSelection = validateCourseSelection(await requestStructured(courseSelectionInstructions, [
       "學習目標：" + goal,
       "希望在 " + semesters + " 個學期內完成，每學期約 " + creditCap + " 學分用於這條路徑。",
       "能力清單：" + JSON.stringify(skills),
       "候選課程（每行一門 JSON）：",
       candidateText,
-    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), new Set([...candidates.map(({ course }) => course.id), ...takenCandidateIds]), skills);
-    if (!selection.length) return NextResponse.json({ error: "AI 沒有挑出可用的課程，請換個說法再試。", skills }, { status: 422 });
+    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), primaryIds, skills, alternativePool);
+    if (!modelSelection.length) return NextResponse.json({ error: "AI 沒有挑出可用的課程，請換個說法再試。", skills }, { status: 422 });
+    const selection = mergePresetAlternatives(modelSelection, presets, MAX_ALTERNATIVES);
 
     // A group the student already has a course in is satisfied, so its slot leaves the path.
-    const { selection: remaining, satisfied } = dropSatisfiedGroups(selection, takenCandidateIds);
-    const satisfiedGroups = satisfied.map(({ courseId, takenIds }) => ({
-      title: courses.get(courseId)?.titleZh ?? courseId, takenTitles: takenIds.map((id) => courses.get(id)?.titleZh ?? id),
-    }));
+    const { selection: remaining, satisfied } = dropSatisfiedGroups(selection, takenCourseIds);
+    const coveredTaken = new Set(preSatisfied.flatMap(({ takenTitles }) => takenTitles));
+    const satisfiedGroups = [...preSatisfied, ...satisfied.map(({ courseId, takenIds }) => ({
+      title: titleOf(courseId), takenTitles: takenIds.map(titleOf),
+    })).filter(({ takenTitles }) => !takenTitles.every((title) => coveredTaken.has(title)))];
     if (!remaining.length) {
       return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, satisfiedGroups }, { status: 422 });
     }
@@ -190,6 +225,7 @@ export async function POST(request: Request) {
       goal, school: "NCCU", startTerm: terms[0].term, semesters, creditCap, skills, courses: pathCourses,
       plan: scheduleLearningPath(pathCourses, terms, creditCap),
       candidateCount: candidates.length,
+      grouping: { slots: slots.length, preGrouped: slots.reduce((sum, { alternatives }) => sum + alternatives.length, 0), hinted: hints.size, satisfiedBeforeModel: preSatisfied.length },
       satisfiedGroups,
       usage: {
         calls: usage,

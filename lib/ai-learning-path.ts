@@ -70,6 +70,7 @@ export const courseSelectionInstructions = [
   "只能從候選課程的 id 中挑選，不可自行新增課程。挑 6 到 12 門，以能直接幫助達成目標的課為主，關聯薄弱的課不要選。",
   "請主動找出候選課程中功能相近、內容高度重疊而可以互相替代的課，視為同一組：每組只把最適合的一門放進 courses，其他組員放進這門課的 alternatives。例如「程式設計」「計算機程式設計（一）」「程式設計概論」「基礎程式設計」是同一組；同名但不同系開的課、同一能力的入門課通常也是同一組。候選課程很多時，通常會有好幾組。",
   "alternatives 每一項填候選課程的 course_id，以及 note：用繁體中文一句話說明這門課和主要課的差異或為什麼可以替換。alternatives 只能放候選課程的 id，不可放已經在 courses 裡的課，同一門課也不能出現在兩門課的 alternatives。沒有可替換的課就留空陣列。",
+  "候選課程中的 same_slot_alternatives 是系統已確認和這門課可以替換的課名，不需要你處理，也不要把這些課選進 courses。possible_substitutes 是名稱相近、但系統不確定是否可替換的其他候選課或已修過的課（id 與課名）：請對照雙方的課程目標（objectives）判斷，若內容相近可以替換，就只把最適合的一門放進 courses，其他放進它的 alternatives；若內容其實不同（例如不同程度或不同主題）就都可以選。",
   "候選課程中標示 already_taken 的是學生已經修過的課，絕對不可放進 courses。如果一門你想選的課和某門 already_taken 的課功能相近（例如學生修過「程式設計」，你又想選「程式設計概論」），仍然把想選的那門放進 courses，並把 already_taken 的課放進它的 alternatives（note 寫「你已修過」），系統會據此認定學生已具備這項能力而略過該組。",
   "skill 填該課主要對應的能力名稱，必須與能力清單中的名稱完全相同（繁體中文）。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
   "courses 陣列請依建議修讀的先後順序排列（基礎在前、進階與整合在後）。",
@@ -109,7 +110,9 @@ export function validateSkillPlan(value: unknown): PathSkill[] {
   return skills.sort((left, right) => left.priority - right.priority);
 }
 
-export function validateCourseSelection(value: unknown, candidateIds: ReadonlySet<string>, skills: readonly PathSkill[]): PathSelection[] {
+// candidateIds are the courses the model may put in the path; alternativeIds (default: the same set)
+// are the courses it may list as alternatives, which can include look-alikes of a slot.
+export function validateCourseSelection(value: unknown, candidateIds: ReadonlySet<string>, skills: readonly PathSkill[], alternativeIds: ReadonlySet<string> = candidateIds): PathSelection[] {
   const skillNames = new Set(skills.map(({ name }) => name));
   const picked = new Map<string, PathSelection>();
   const rawAlternatives = new Map<string, unknown[]>();
@@ -135,7 +138,7 @@ export function validateCourseSelection(value: unknown, candidateIds: ReadonlySe
     for (const entry of rawAlternatives.get(courseId) ?? []) {
       const object = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
       const alternativeId = clean(typeof entry === "string" ? entry : object.course_id, 80);
-      if (!candidateIds.has(alternativeId) || picked.has(alternativeId) || grouped.has(alternativeId)) continue;
+      if (!alternativeIds.has(alternativeId) || picked.has(alternativeId) || grouped.has(alternativeId)) continue;
       grouped.add(alternativeId);
       selection.alternatives.push({ courseId: alternativeId, note: clean(object.note, 160) });
       if (selection.alternatives.length === MAX_ALTERNATIVES) break;
