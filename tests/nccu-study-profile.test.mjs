@@ -60,6 +60,7 @@ test("counts repeated courses once and includes taken failing grades", () => {
     transcript("000211011", "政治學", "Ｗ（退選）"),
     transcript("032001011", "大學英文（一）", ""),
     transcript("043065001", "量子世界", "修課中"),
+    transcript("043065001", "量子世界", "成績未到或無成績"),
   ], catalog);
 
   assert.equal(profile.countedCount, 2);

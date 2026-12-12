@@ -1,10 +1,14 @@
 import "server-only";
 
+import { scrypt, timingSafeEqual } from "node:crypto";
+import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
+import { sha256 as sha256Hash } from "@noble/hashes/sha2.js";
 import { env } from "cloudflare:workers";
 import { cookies } from "next/headers";
 
 export const SESSION_COOKIE = "course_compass_session";
-const PASSWORD_ITERATIONS = 210_000;
+const SCRYPT_VERSION = "scrypt-v1$";
+const SCRYPT_OPTIONS = { N: 2 ** 14, r: 8, p: 5, maxmem: 32 * 1024 * 1024 };
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 
 export type PasswordUser = { id: string; email: string; displayName: string };
@@ -26,10 +30,19 @@ function fromBase64Url(value: string) {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-async function derivePassword(password: string, salt: Uint8Array, iterations: number) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations }, key, 256);
-  return toBase64Url(new Uint8Array(bits));
+async function derivePassword(password: string, salt: Uint8Array) {
+  const bytes = await new Promise<Buffer>((resolve, reject) => {
+    scrypt(password, salt, 32, SCRYPT_OPTIONS, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  });
+  return SCRYPT_VERSION + toBase64Url(bytes);
+}
+
+function deriveLegacyPassword(password: string, salt: Uint8Array, iterations: number) {
+  // Keep the original PBKDF2 output for existing accounts on hosts with a lower native cap.
+  return toBase64Url(pbkdf2(sha256Hash, password, salt, { c: iterations, dkLen: 32 }));
 }
 
 async function sha256(value: string) {
@@ -38,10 +51,9 @@ async function sha256(value: string) {
 }
 
 function constantTimeEqual(left: string, right: string) {
-  if (left.length !== right.length) return false;
-  let difference = 0;
-  for (let index = 0; index < left.length; index += 1) difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
-  return difference === 0;
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 export function normalizeEmail(value: string) {
@@ -55,11 +67,11 @@ export async function registerPasswordUser(emailInput: string, displayNameInput:
   if (!displayName) throw new Error("請輸入顯示名稱");
   if (password.length < 8 || password.length > 128) throw new Error("密碼需為 8 至 128 個字元");
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const passwordHash = await derivePassword(password, salt, PASSWORD_ITERATIONS);
+  const passwordHash = await derivePassword(password, salt);
   const user = { id: crypto.randomUUID(), email, displayName };
   try {
     await getDatabase().prepare("INSERT INTO password_users (id, email, display_name, password_salt, password_hash, password_iterations, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(user.id, user.email, user.displayName, toBase64Url(salt), passwordHash, PASSWORD_ITERATIONS, Date.now()).run();
+      .bind(user.id, user.email, user.displayName, toBase64Url(salt), passwordHash, 0, Date.now()).run();
   } catch (error) {
     if (String(error).toLowerCase().includes("unique")) throw new Error("這個 Email 已經註冊");
     throw error;
@@ -68,11 +80,15 @@ export async function registerPasswordUser(emailInput: string, displayNameInput:
 }
 
 export async function authenticatePasswordUser(emailInput: string, password: string) {
+  if (password.length < 8 || password.length > 128) return null;
   const email = normalizeEmail(emailInput);
   const row = await getDatabase().prepare("SELECT id, email, display_name AS displayName, password_salt AS passwordSalt, password_hash AS passwordHash, password_iterations AS passwordIterations FROM password_users WHERE email = ? LIMIT 1")
     .bind(email).first<PasswordUser & { passwordSalt: string; passwordHash: string; passwordIterations: number }>();
   if (!row) return null;
-  const candidate = await derivePassword(password, fromBase64Url(row.passwordSalt), row.passwordIterations);
+  const salt = fromBase64Url(row.passwordSalt);
+  const candidate = row.passwordHash.startsWith(SCRYPT_VERSION)
+    ? await derivePassword(password, salt)
+    : deriveLegacyPassword(password, salt, row.passwordIterations);
   return constantTimeEqual(candidate, row.passwordHash) ? { id: row.id, email: row.email, displayName: row.displayName } : null;
 }
 

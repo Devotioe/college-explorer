@@ -4,7 +4,7 @@ import { getDb } from "../../../db";
 import { transcriptUploads } from "../../../db/schema";
 import { nccuRequirementTableUrl } from "../../../lib/curricula";
 import { nccuTranscriptCurriculum } from "../../../lib/nccu-course-match";
-import { mascotIconPath } from "../../../lib/nccu-study-profile";
+import { departmentMascots, mascotIconPath } from "../../../lib/nccu-study-profile";
 import { getCurrentPasswordUser } from "../../../lib/password-auth";
 import { analyzeTranscript, ownedTranscript, readTranscriptRows } from "../../../lib/transcript-library";
 
@@ -40,6 +40,7 @@ export default async function TranscriptResultPage({ params }: { params: Promise
   const { departmentMascot: mascot, departments, courseAssignments } = profile;
   const mappedCount = courseAssignments.filter(({ department, college, officialUnit }) => department || college || officialUnit).length;
   const tied = departments.length > 1 && departments[0].count === departments[1].count;
+  const tiedDepartments = tied ? departments.filter(({ count }) => count === departments[0].count) : [];
 
   return <main className="app-shell min-h-screen px-4 py-6 sm:px-8 sm:py-10">
     <div className="mx-auto max-w-5xl">
@@ -51,7 +52,16 @@ export default async function TranscriptResultPage({ params }: { params: Promise
           {mascot
             ? <img src={mascotIconPath(mascot.symbol, "mascot-results")}
                 alt={mascot.label} width={512} height={512} />
-            : <Compass size={82} strokeWidth={1.3} aria-hidden="true" />}
+            : tied ? <ul className="flex flex-wrap justify-center gap-3 p-3">
+                {tiedDepartments.map(({ name }) => {
+                  const character = departmentMascots[name];
+                  return <li key={name} className="w-28 text-center">
+                    {character && <img src={mascotIconPath(character.symbol, "mascot-results")} alt="" width={512} height={512} />}
+                    <span className="text-sm font-semibold">{character?.label ?? name}</span>
+                  </li>;
+                })}
+              </ul>
+              : <Compass size={82} strokeWidth={1.3} aria-hidden="true" />}
         </div>
         <div className="transcript-result-heading">
           <p className="flex items-center gap-1.5 text-sm font-semibold"><Check size={17} />成績單已確認</p>
@@ -59,7 +69,7 @@ export default async function TranscriptResultPage({ params }: { params: Promise
           {homeDepartment && <p className="text-sm">本科系 {homeDepartment}{admissionYear && `・${admissionYear} 學年度入學`}</p>}
           <h1 id="transcript-result-title">{mascot?.label ?? (tied ? "跨系修課並列" : "你的修課分布")}</h1>
           <p>{mascot ? `${mascot.name}修課最多，共 ${mascot.count} 門。`
-            : tied ? "多個系所的修課門數相同。下方是這份成績單的系所分布。"
+            : tied ? `${tiedDepartments.length} 個系所各有 ${departments[0].count} 門課，並列第一。`
               : departments.length ? `${departments[0].name}修課最多，共 ${departments[0].count} 門。`
               : "這份成績單目前沒有足夠的課程資料判定吉祥物。"}</p>
           <dl className="transcript-result-metrics">

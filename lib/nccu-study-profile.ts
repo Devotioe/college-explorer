@@ -16,7 +16,7 @@ type CourseAssignment = { key: string; courseName: string; courseCode: string; c
 
 export type NccuStudyProfile = {
   colleges: Distribution[];
-  departments: Distribution[];
+  departments: Distribution<DepartmentName>[];
   departmentMascot: DepartmentMascot | null;
   courseAssignments: CourseAssignment[];
   titles: string[];
@@ -336,7 +336,7 @@ function indexCourses<T extends CatalogCourse>(courses: readonly T[], getKey: (c
 
 function gradeCountsAsTaken(grade: string) {
   const value = grade.normalize("NFKC").toUpperCase().replace(/[\s\p{P}\p{S}]/gu, "");
-  return Boolean(value) && !/^(?:W(?:退選|停修|撤選|WITHDRAWN)?|WITHDRAWN|WITHDRAWAL|退選|撤選|停修|棄修|已退選|I|IP|INCOMPLETE|INPROGRESS|PENDING|修課中|修習中|修讀中|選修中|在修|未修畢|未完成|成績未定|尚未登錄|未登錄|未評分|未送出|未公布|待補|待定|待登錄|NA)$/u.test(value);
+  return Boolean(value) && !/^(?:W(?:退選|停修|撤選|WITHDRAWN)?|WITHDRAWN|WITHDRAWAL|退選|撤選|停修|棄修|已退選|I|IP|INCOMPLETE|INPROGRESS|PENDING|修課中|修習中|修讀中|選修中|在修|未修畢|未完成|成績未定|成績未到或無成績|尚未登錄|未登錄|未評分|未送出|未公布|待補|待定|待登錄|NA)$/u.test(value);
 }
 
 function orderedCounts<T extends string>(counts: Map<T, number>): Distribution<T>[] {

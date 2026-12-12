@@ -3,6 +3,7 @@
 import { ArrowLeft, Check, FileText, History, LoaderCircle, ScanLine, ShieldCheck, Trash2, UploadCloud, X } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { nccuRequirementTableUrl } from "../lib/curricula";
+import { parseNccuGradeExport } from "../lib/nccu-grade-export";
 import { classifyNccuCourse, nccuDepartments } from "../lib/nccu-study-profile";
 import {
   assignTranscriptSemester, confirmedTranscriptRows, editSemesterGrade, groupTranscriptForReview, normalizeTranscriptAcademicYear,
@@ -102,6 +103,7 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
   const [processing, setProcessing] = useState(false);
   const [historyEdit, setHistoryEdit] = useState<HistoryEdit | null>(null);
   const [historyMessage, setHistoryMessage] = useState("");
+  const isJson = file?.type === "application/json" || /\.json$/iu.test(file?.name ?? "");
   const history = library?.transcripts ?? [];
   const activeId = library?.activeTranscript?.id;
   const historyStatus = libraryError ?? (!library ? "正在讀取紀錄…" : history.length ? "" : "尚無成績單紀錄。");
@@ -167,16 +169,22 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
     }
   }
 
-  async function runOcr() {
+  async function prepareReview() {
     if (!file || processing) return;
     setProcessing(true);
-    setStatus("正在辨識科目和學期成績…");
+    setStatus(isJson ? "正在讀取 JSON 成績…" : "正在辨識科目和學期成績…");
     try {
+      if (isJson) {
+        if (file.size > 10 * 1024 * 1024) throw new Error("檔案不可超過 10 MB。");
+        const rows = parseNccuGradeExport(await file.text());
+        startReview(rows, file.name, "application/json", { homeDepartment: uploadDepartment });
+        return;
+      }
       const { scanTranscript } = await import("../lib/transcript-scan-client");
       const { rows, warnings, summaries } = await scanTranscript(file, setStatus);
       startReview(rows, file.name, file.type, { source: file, warnings, summaries, homeDepartment: uploadDepartment });
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "成績單辨識失敗");
+      setStatus(error instanceof Error ? error.message : "無法讀取成績單。");
     } finally {
       setProcessing(false);
     }
@@ -219,7 +227,7 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
       <header className="transcript-header">
         <div>
           <h2 id="transcript-review-title"><ScanLine size={22} />{draft ? "核對科目與學期成績" : "管理政大成績單"}</h2>
-          <p>{draft ? `來源：${draft.fileName}。請核對學年度、科目與成績。` : `${displayName}，選擇一份成績單開始辨識。`}</p>
+          <p>{draft ? `來源：${draft.fileName}。請核對學年度、科目與成績。` : `${displayName}，請選擇要匯入的成績單。`}</p>
         </div>
         <button type="button" className="modal-close static" aria-label="關閉" onClick={closeWhenIdle} disabled={processing}><X size={17} /></button>
       </header>
@@ -330,8 +338,8 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
           <div className="upload-icon"><UploadCloud size={24} /></div>
           <div className="min-w-0 flex-1">
             <h3>{file?.name ?? "選擇成績單檔案"}</h3>
-            <p>支援 PDF、JPG、PNG、WebP，最大 10 MB。</p>
-            <p>可以裁掉個資欄，請保留學年度、學期表頭和課程欄。</p>
+            <p>優先使用政大匯出的 JSON。PDF、JPG、PNG、WebP 可用 OCR 辨識。單檔最大 10 MB。</p>
+            <p>{isJson ? "JSON 在瀏覽器內讀取，確認後才儲存你核對的課程。" : "使用 PDF 或圖片時，可以裁掉個資欄，請保留學年度、學期表頭和課程欄。"}</p>
             <label className="transcript-context-field">政大系所
               <select value={uploadDepartment} disabled={processing} onChange={(event) => {
                 setUploadDepartment(event.target.value);
@@ -342,14 +350,14 @@ export function TranscriptDialog({ displayName, close, library, libraryError, on
               </select>
             </label>
           </div>
-          <label className="secondary-action">選擇檔案<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" hidden disabled={processing}
+          <label className="secondary-action">選擇檔案<input type="file" accept=".json,application/json,application/pdf,image/jpeg,image/png,image/webp" hidden disabled={processing}
             onChange={(event) => {
               if (file) setUploadDepartment("");
               setFile(event.target.files?.[0] ?? null);
               setStatus("");
             }} /></label>
-          <button className="primary-action compact" onClick={runOcr} disabled={!file || processing}>
-            {processing ? <LoaderCircle className="animate-spin" size={16} /> : <ScanLine size={16} />}開始 OCR
+          <button className="primary-action compact" onClick={prepareReview} disabled={!file || processing}>
+            {processing ? <LoaderCircle className="animate-spin" size={16} /> : <ScanLine size={16} />}{isJson ? "匯入 JSON" : file ? "開始 OCR" : "讀取成績單"}
           </button>
         </section>
         {status && <div className="transcript-toolbar">
