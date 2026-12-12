@@ -1,0 +1,312 @@
+// AI learning path: the LLM only turns a goal into skills and picks courses from a
+// retrieved candidate list. Everything here is deterministic so it can be unit-tested
+// and rerun on the client when the user changes the number of semesters.
+
+export type PathTermKind = "fall" | "spring" | "either" | "unknown";
+export type PathSkill = { name: string; keywords: string[]; priority: number };
+export type PathSelection = { courseId: string; skill: string; reason: string; dependsOn: string[]; priority: number };
+export type PathCourse = {
+  id: string; code: string; title: string; credits: number; department: string; level?: string;
+  skill: string; reason: string; priority: number; dependsOn: string[]; term: PathTermKind; notes: string[];
+};
+export type PathTerm = { term: string; label: string };
+export type PathOverflowReason = "semesters" | "credits" | "term" | "prerequisite";
+export type PathPlan = {
+  terms: (PathTerm & { courses: PathCourse[]; credits: number })[];
+  overflow: (PathCourse & { overflowReason: PathOverflowReason; explanation: string })[];
+  creditCap: number;
+  notes: string[];
+};
+
+export const DEFAULT_CREDIT_CAP = 9;
+export const MAX_SKILLS = 6;
+export const MAX_KEYWORDS = 8;
+
+const schemaObject = (properties: Record<string, unknown>) => ({
+  type: "object", additionalProperties: false, properties, required: Object.keys(properties),
+});
+
+export const skillPlanSchema = schemaObject({
+  skills: { type: "array", items: schemaObject({
+    name: { type: "string" },
+    keywords: { type: "array", items: { type: "string" } },
+    priority: { type: "integer", enum: [1, 2, 3] },
+  }) },
+});
+
+export const courseSelectionSchema = schemaObject({
+  courses: { type: "array", items: schemaObject({
+    course_id: { type: "string" },
+    skill: { type: "string" },
+    reason: { type: "string" },
+    depends_on: { type: "array", items: { type: "string" } },
+    priority: { type: "integer", enum: [1, 2, 3] },
+  }) },
+});
+
+export const skillPlanInstructions = [
+  "你是大學選課顧問。把學生的學習目標拆成 2 到 6 項需要具備的能力。",
+  "每項能力提供 3 到 8 個用來搜尋課程的關鍵字，同時包含繁體中文和英文，例如課名常見用詞（程式設計、資料結構、資料庫、人機互動）與英文術語。",
+  "關鍵字要是課程名稱或課綱可能出現的詞，不要寫完整句子。priority 1 代表核心必備，2 代表重要，3 代表加分延伸。",
+  "依指定 JSON schema 回傳。",
+].join("\n");
+
+export const courseSelectionInstructions = [
+  "你是大學選課顧問。根據學生的學習目標、能力清單與候選課程，挑出能組成學習路徑的課程。",
+  "只能從候選課程的 id 中挑選，不可自行新增課程。挑 6 到 16 門，避免內容重複的課（例如同名但不同系開的課只選一門）。",
+  "skill 填該課主要對應的能力名稱。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
+  "depends_on 只填同樣被你挑選、且內容上應該先修的課程 id，沒有就留空陣列。priority 1 為核心、2 為重要、3 為延伸。",
+  "依指定 JSON schema 回傳。",
+].join("\n");
+
+function clean(value: unknown, max: number) {
+  return typeof value === "string" ? value.normalize("NFKC").replace(/\s+/gu, " ").trim().slice(0, max) : "";
+}
+
+function clampPriority(value: unknown) {
+  const number = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 2;
+  return Math.min(3, Math.max(1, number));
+}
+
+function records(value: unknown, key: string): Record<string, unknown>[] {
+  const list = value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
+  return Array.isArray(list) ? list.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object") : [];
+}
+
+export function validateSkillPlan(value: unknown): PathSkill[] {
+  const skills: PathSkill[] = [];
+  const names = new Set<string>();
+  for (const item of records(value, "skills")) {
+    const name = clean(item.name, 40);
+    if (!name || names.has(name)) continue;
+    const keywords = [...new Set((Array.isArray(item.keywords) ? item.keywords : [])
+      .map((keyword) => clean(keyword, 40)).filter((keyword) => keyword.length >= 2))].slice(0, MAX_KEYWORDS);
+    if (!keywords.length) keywords.push(name);
+    names.add(name);
+    skills.push({ name, keywords, priority: clampPriority(item.priority) });
+    if (skills.length === MAX_SKILLS) break;
+  }
+  return skills.sort((left, right) => left.priority - right.priority);
+}
+
+export function validateCourseSelection(value: unknown, candidateIds: ReadonlySet<string>, skills: readonly PathSkill[]): PathSelection[] {
+  const skillNames = new Set(skills.map(({ name }) => name));
+  const picked = new Map<string, PathSelection>();
+  for (const item of records(value, "courses")) {
+    const courseId = clean(item.course_id, 80);
+    if (!candidateIds.has(courseId) || picked.has(courseId)) continue;
+    const skill = clean(item.skill, 40);
+    picked.set(courseId, {
+      courseId,
+      skill: skillNames.has(skill) ? skill : skills[0]?.name ?? skill,
+      reason: clean(item.reason, 240),
+      dependsOn: (Array.isArray(item.depends_on) ? item.depends_on : []).map((id) => clean(id, 80)),
+      priority: clampPriority(item.priority),
+    });
+  }
+  // Dependencies may only point at other selected courses.
+  return [...picked.values()].map((selection) => ({
+    ...selection,
+    dependsOn: [...new Set(selection.dependsOn)].filter((id) => id !== selection.courseId && picked.has(id)),
+  }));
+}
+
+type Ranked = { id: string };
+export type CandidateCourse = { id: string; title: string; level?: string };
+
+// Merges per-keyword search results into one candidate list. Higher-priority skills,
+// earlier ranks and courses matched by several keywords score higher. Courses that share a
+// title (parallel sections from different departments) collapse into the best one.
+export function collectCandidates<T extends CandidateCourse>(
+  skills: readonly PathSkill[], courses: ReadonlyMap<string, T>, search: (query: string) => readonly Ranked[],
+  { limit = 48, perKeyword = 12 }: { limit?: number; perKeyword?: number } = {},
+) {
+  const scores = new Map<string, { score: number; skills: Set<string> }>();
+  for (const skill of skills) {
+    const weight = 4 - skill.priority;
+    for (const keyword of [...new Set([skill.name, ...skill.keywords])]) {
+      search(keyword).slice(0, perKeyword).forEach(({ id }, rank) => {
+        const course = courses.get(id);
+        if (!course) return;
+        const entry = scores.get(id) ?? { score: 0, skills: new Set<string>() };
+        entry.score += weight * (1 / (rank + 1) + 0.25) * (course.level === "研究所" ? 0.5 : 1);
+        entry.skills.add(skill.name);
+        scores.set(id, entry);
+      });
+    }
+  }
+  const ranked = [...scores].sort((left, right) => right[1].score - left[1].score || left[0].localeCompare(right[0]));
+  const titles = new Set<string>();
+  const result: { course: T; score: number; skills: string[] }[] = [];
+  for (const [id, { score, skills: matched }] of ranked) {
+    const course = courses.get(id);
+    if (!course) continue;
+    const title = titleKey(course.title);
+    if (titles.has(title)) continue;
+    titles.add(title);
+    result.push({ course, score, skills: [...matched] });
+    if (result.length === limit) break;
+  }
+  return result;
+}
+
+// Grades that mean the student already finished the course (not withdrawn, pending or failed).
+export function isCompletedGrade(grade: string) {
+  const value = grade.normalize("NFKC").trim();
+  if (!value || /未登錄|退選|停修|^W|^I(?:P)?$/iu.test(value)) return false;
+  return !/^\d{1,3}(?:\.\d+)?$/u.test(value) || Number(value) >= 60;
+}
+
+export function titleKey(value: string) {
+  return value.normalize("NFKC").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
+// Titles named in an NCCU prerequisite text such as
+// "[ 程式設計一(單學期)(修習且及格)] 及 [ 資料結構(單學期)(修習且及格) 或 ...]".
+export function prerequisiteTitles(text: string | null | undefined) {
+  if (!text || text.trim() === "無先修設定") return [];
+  const normalized = text.normalize("NFKC");
+  const titles = [...normalized.matchAll(/\[([^\]]+)\]/gu)].flatMap(([, group]) => group.split(/\s+或\s+|(?<=\))\s*或\s*/u))
+    .map((item) => item.replace(/\((?:單學期|全學年)\)\s*\((?:修習且及格|有修即可)\)\s*$/u, "").trim())
+    .filter(Boolean);
+  return [...new Set(titles)];
+}
+
+// Infers whether a course is usually offered in the first (fall) or second (spring)
+// semester from its historical terms such as "114-1".
+export function inferOfferingTerm(offeredTerms: readonly string[] | null | undefined): PathTermKind {
+  let fall = 0;
+  let spring = 0;
+  for (const term of offeredTerms ?? []) {
+    const semester = /^\d{2,3}-([12])$/u.exec(term.trim())?.[1];
+    if (semester === "1") fall += 1;
+    else if (semester === "2") spring += 1;
+  }
+  if (!fall && !spring) return "unknown";
+  if (fall && spring) {
+    if (fall >= spring * 4) return "fall";
+    if (spring >= fall * 4) return "spring";
+    return "either";
+  }
+  return fall ? "fall" : "spring";
+}
+
+export const termKindLabels: Record<PathTermKind, string> = {
+  fall: "通常上學期開", spring: "通常下學期開", either: "上下學期都有開", unknown: "開課學期待確認",
+};
+
+// The next semester students can still plan for. NCCU's academic year starts in August
+// (ROC year = AD year - 1911). During the first semester (Aug-Jan) the next one is "-2".
+export function nextNccuTerm(now: Date) {
+  const year = now.getFullYear();
+  const month = now.getMonth() + 1;
+  if (month >= 8) return { year: year - 1911, semester: 2 as const };
+  if (month === 1) return { year: year - 1912, semester: 2 as const };
+  return { year: year - 1911, semester: 1 as const };
+}
+
+export function planTerms(start: { year: number; semester: 1 | 2 }, count: number): PathTerm[] {
+  const terms: PathTerm[] = [];
+  let { year, semester } = start;
+  for (let index = 0; index < count; index += 1) {
+    terms.push({ term: year + "-" + semester, label: year + " 學年" + (semester === 1 ? "上" : "下") + "學期" });
+    if (semester === 2) year += 1;
+    semester = semester === 1 ? 2 : 1;
+  }
+  return terms;
+}
+
+export function parsePlanTerm(term: string) {
+  const match = /^(\d{2,3})-([12])$/u.exec(term);
+  return match ? { year: Number(match[1]), semester: Number(match[2]) as 1 | 2 } : undefined;
+}
+
+function fitsTerm(kind: PathTermKind, term: string) {
+  if (kind === "either" || kind === "unknown") return true;
+  return term.endsWith(kind === "fall" ? "-1" : "-2");
+}
+
+// Places courses into the given terms. Prerequisites go to an earlier term, a course is only
+// placed in the semester it is usually offered, and each term stays within the credit cap
+// (a single course larger than the cap may still take an empty term). Higher-priority courses
+// and the prerequisites they need are placed first; whatever does not fit is returned in
+// overflow with the reason.
+export function scheduleLearningPath(courses: readonly PathCourse[], terms: readonly PathTerm[], creditCap = DEFAULT_CREDIT_CAP): PathPlan {
+  const cap = Number.isFinite(creditCap) && creditCap > 0 ? creditCap : DEFAULT_CREDIT_CAP;
+  const byId = new Map(courses.map((course) => [course.id, course]));
+  const notes: string[] = [];
+  const deps = new Map(courses.map((course) => [course.id, new Set(course.dependsOn.filter((id) => id !== course.id && byId.has(id)))]));
+
+  // Break dependency cycles deterministically: drop the edges of the lowest-priority course in a cycle.
+  for (;;) {
+    const visiting = new Set<string>();
+    const done = new Set<string>();
+    let cycle: string[] | undefined;
+    const visit = (id: string, path: string[]) => {
+      if (cycle || done.has(id)) return;
+      if (visiting.has(id)) { cycle = path.slice(path.indexOf(id)); return; }
+      visiting.add(id);
+      for (const dep of deps.get(id) ?? []) visit(dep, [...path, dep]);
+      visiting.delete(id);
+      done.add(id);
+    };
+    for (const course of courses) visit(course.id, [course.id]);
+    if (!cycle) break;
+    const weakest = [...cycle].sort((left, right) => (byId.get(right)?.priority ?? 0) - (byId.get(left)?.priority ?? 0) || left.localeCompare(right))[0];
+    deps.set(weakest, new Set());
+    notes.push((byId.get(weakest)?.title ?? weakest) + " 的先後順序互相依賴，已忽略它的先修關係。");
+  }
+
+  // A prerequisite inherits the priority of the most important course that needs it.
+  const effective = new Map(courses.map((course) => [course.id, course.priority]));
+  for (let pass = 0; pass < courses.length; pass += 1) {
+    let changed = false;
+    for (const course of courses) {
+      for (const dep of deps.get(course.id) ?? []) {
+        const value = Math.min(effective.get(dep) ?? 3, effective.get(course.id) ?? 3);
+        if (value < (effective.get(dep) ?? 3)) { effective.set(dep, value); changed = true; }
+      }
+    }
+    if (!changed) break;
+  }
+  const order = (left: PathCourse, right: PathCourse) => (effective.get(left.id) ?? 3) - (effective.get(right.id) ?? 3)
+    || left.priority - right.priority || courses.indexOf(left) - courses.indexOf(right);
+
+  const placedAt = new Map<string, number>();
+  const planned = terms.map((term) => ({ ...term, courses: [] as PathCourse[], credits: 0 }));
+  planned.forEach((slot, index) => {
+    const ready = courses.filter((course) => !placedAt.has(course.id) && fitsTerm(course.term, slot.term)
+      && [...(deps.get(course.id) ?? [])].every((dep) => (placedAt.get(dep) ?? Infinity) < index)).sort(order);
+    for (const course of ready) {
+      const credits = Math.max(0, course.credits);
+      if (slot.credits + credits > cap && slot.courses.length) continue;
+      slot.courses.push(course);
+      slot.credits += credits;
+      placedAt.set(course.id, index);
+    }
+  });
+
+  const overflow = courses.filter((course) => !placedAt.has(course.id)).sort(order).map((course) => {
+    const missing = [...(deps.get(course.id) ?? [])].filter((dep) => !placedAt.has(dep));
+    const earliest = Math.max(-1, ...[...(deps.get(course.id) ?? [])].map((dep) => placedAt.get(dep) ?? -1)) + 1;
+    const fitting = planned.filter(({ term }, index) => index >= earliest && fitsTerm(course.term, term));
+    let overflowReason: PathOverflowReason;
+    let explanation: string;
+    if (missing.length) {
+      overflowReason = "prerequisite";
+      explanation = "要先修完 " + missing.map((id) => byId.get(id)?.title ?? id).join("、") + "，在設定的學期數內排不下。";
+    } else if (!planned.some(({ term }) => fitsTerm(course.term, term))) {
+      overflowReason = "term";
+      explanation = (course.term === "fall" ? "這門課通常只在上學期開，" : "這門課通常只在下學期開，") + "規劃的學期裡沒有對應學期。";
+    } else if (!fitting.length) {
+      overflowReason = "semesters";
+      explanation = "要排在先修課之後，已超出設定的學期數。";
+    } else {
+      overflowReason = "credits";
+      explanation = "每學期 " + cap + " 學分的上限內放不下，優先度較低所以移到延伸選修。";
+    }
+    return { ...course, overflowReason, explanation };
+  });
+  if (overflow.length) notes.push("有 " + overflow.length + " 門課在 " + terms.length + " 個學期內排不下，列為延伸選修。增加學期數或每學期學分上限可以排進更多課。");
+  return { terms: planned, overflow, creditCap: cap, notes };
+}
