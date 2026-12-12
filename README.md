@@ -425,17 +425,21 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 | C. 挑課 | LLM 只能從候選 id 中挑 6–12 門，回傳 skill、繁中 reason 與 order_reason、depends_on、alternatives、priority。伺服器端丟掉不在候選清單的 id，以及指向未被選中課程的 depends_on | `courseSelectionSchema`、`validateCourseSelection` |
 | D. 排學期 | 純函式：depends_on 加上課綱官方先修（課名比對）決定先後；依 offeredTerms 推測通常上／下學期開；從下一個學期開始依學分上限排進 N 學期。排不下時保留高優先度課（先修課會繼承需要它的課的優先度），其餘列入「延伸選修・超出學期數」並寫明原因 | `scheduleLearningPath` |
 
-- API：`POST /api/learning-path/ai`，body 為 `{ goal, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
+- API：`POST /api/learning-path/ai`，body 為 `{ goal, questionnaire?, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
 - 前端：`components/ai-learning-path.tsx`。結果存在 localStorage（`course-compass-ai-learning-path`）。改學期數或學分上限時只在瀏覽器重跑 `scheduleLearningPath`，不會再呼叫 LLM。
 - 已修課程：從登入者目前分析來源的成績單（`readTranscriptLibrary`）取得，用 `getCourseTranscriptStatuses` 對應課號與課名。及格、抵免，以及研究所課程有成績的課會排除，大學部不及格的課仍可推薦。不同系開的同名平行課程也一併排除。未登入或沒有匯入成績時不排除任何課。
 - 開課學期推測：課程目錄與下學期開課快照只涵蓋部分下學期開課，只在上學期有紀錄不代表下學期不開，因此只有上學期紀錄、或上下學期都有紀錄的課都視為「開課學期不限」；只有下學期紀錄（或下學期紀錄至少是上學期的 4 倍）才視為「通常下學期開」；沒有紀錄則標為待確認並視為都可。
 - 下一個學期：8 月到隔年 1 月規劃下學期（例如 2026/12 → 115-2），2 到 7 月規劃下一學年上學期。
 - 學校：v1 只支援政大。成績匯入目前只支援政大，所以有成績的使用者一律以政大推薦；其他學校的請求會回 400。
-- 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM。
+- 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM（約 9–10k 輸入 token）。
 - 排序理由：每門課除了 `reason`（為什麼適合這個目標）還有 `order_reason`（一句話說明在先後順序中的位置，著重依賴關係，不寫具體學期）。能力名稱一律使用繁體中文。
-- 可替換課程：LLM 會把功能相近的課分成一組，只有一門進入路徑，其餘放在它的 `alternatives`（每項含 `course_id` 與一句 `note`）。伺服器端驗證：id 必須在候選清單內、不能同時在路徑和替換清單、也不能出現在兩個組。候選清單會多帶幾門你已修過的相近課程（標示 `already_taken`）；只要一組中有你修過的課，這組的位置就直接從路徑拿掉，並在回應的 `satisfiedGroups` 說明。卡片上的「可替換 N」可展開並改選，改選會保留原本的課在替換清單，也會重新檢查提醒。
+- 可替換課程：功能相近的課分成一組，只有一門進入路徑，其餘放在它的 `alternatives`（每項含 `course_id` 與一句 `note`）。分組先由程式預先做（見「預先分組」），LLM 只補判斷模糊的部分。伺服器端驗證：主要課必須在候選清單內，alternatives 可以是同組的相近課，不能同時在路徑和替換清單、也不能出現在兩個組。
+- 預先分組（`lib/ai-learning-path-groups.ts`，不呼叫 LLM）：先正規化課名（去掉（一）（二）、概論、導論、入門、實習、基礎等字樣，全半形統一），只有課名相同或一個包含另一個（多出 3 字以內）的課才會互相比較，不同級數（（一）和（二））、實習和講授、初級和中級、大學部和研究所一律不比。比較時看課程目標的 TF-IDF 相似度（中文雙字詞＋英文詞）和課程主題標籤的重疊度：目標相似度夠高，或「課名相同且主題標籤重疊 ≥ 0.5」就歸為一組（取排名最前的當代表，其餘放進它的 alternatives）；課名相近但證據不足的標成「可能可替換」，連同課程目標一起交給 LLM 判斷。專題、研討、研究方法這類通用課名只在課程目標幾乎相同時才合併。實測發現真正可替換的入門課（程式設計、計算機程式設計、程式設計概論…）目標文字常是不同語言或不同程式語言，字面相似度只有 0.00–0.15，所以主題標籤是必要的輔助訊號。只有進入 LLM 的「分組代表」與「可能可替換」的課才附課程目標，其他候選只送 id、課名、學分、主題與截短的簡介，輸入 token 從約 17.5–19k 降到約 9k。
+- 已修課程與禁選名單：伺服器在 LLM 之前先建立禁選名單——學生修過的課，加上和修過的課「高信心等價」（上述分組判定為同組、且是直接配對）的候選，整個從候選集移除，LLM 不可能選到（`buildBanList`）。已修課程另外放在給 LLM 的「已修課程背景」區段（課名＋簡短目標，其餘只列課名），唯讀、不可選，用來讓它跳過已會的基礎。LLM 回答後伺服器再丟掉任何禁選或已修的 id（`dropBannedCourses`）。回應的 `skipped` 列出略過的課與對應的已修課，前端以一行說明顯示。
+- 程度判斷：步驟 A 會收到「學生背景」（已修課程與成績，以及選填問卷），每項能力多輸出 `current_level`（入門／有基礎／進階）與一句 `level_basis`。已修課程優先，問卷補足沒有紀錄的部分，沒有任何資料就是入門。關鍵字會對應目前程度的下一步；對「有基礎」或「進階」的能力，只被這些能力命中的入門／概論／基礎類候選課（`skipFoundationCandidates`，候選不足 8 門時不過濾）會被濾掉，步驟 C 也會被告知各能力的程度。前端在能力標籤旁顯示「目前：有基礎」與判斷依據。
+- 小問卷（選填、可收合）：4 題單選（相關領域經驗、數學／統計基礎、課程風格偏理論或實作、每學期課業負擔）加一行補充（80 字內），定義在 `lib/ai-learning-path-profile.ts`，前後端共用。答案隨請求的 `questionnaire` 送出，存在 localStorage（`course-compass-ai-learning-path-questionnaire`）。經驗與數學題給步驟 A 判斷程度，風格與負擔給步驟 C 當偏好。更改答案不會自動呼叫 AI，要按「重新產生」才套用，頁面會提示答案與目前路徑不同；有手動調整時重新產生照樣先確認。
 - 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
-- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換）。
+- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、問卷與程度）。
 - 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
 
 ## Current limitations

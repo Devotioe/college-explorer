@@ -2,13 +2,16 @@ import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
 import seed from "../../../../data/course-seed.json";
 import {
-  DEFAULT_CREDIT_CAP, MAX_ALTERNATIVES, collectCandidates, dropSatisfiedGroups, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
+  DEFAULT_CREDIT_CAP, MAX_ALTERNATIVES, collectCandidates, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
   nextNccuTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath, skillPlanInstructions, skillPlanSchema,
   isCompletedGrade, titleKey, validateCourseSelection, validateSkillPlan, type PathAlternative, type PathCourse,
 } from "../../../../lib/ai-learning-path";
 import {
-  buildTextStats, clusterSimilarCourses, courseGoalText, mergePresetAlternatives, planCandidateSlots, type GroupCourse, type TextStats,
+  buildBanList, buildTextStats, clusterSimilarCourses, courseGoalText, dropBannedCourses, mergePresetAlternatives, planCandidateSlots, type GroupCourse, type TextStats,
 } from "../../../../lib/ai-learning-path-groups";
+import {
+  describeBackground, describeQuestionnaire, formatTakenBackground, normalizeQuestionnaire, skipFoundationCandidates, type TakenRow,
+} from "../../../../lib/ai-learning-path-profile";
 import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
 import { indexRecommendationCourses, recommendCourses } from "../../../../lib/course-recommendations";
 import { getCurrentPasswordUser } from "../../../../lib/password-auth";
@@ -82,15 +85,16 @@ async function requestStructured(instructions: string, input: string, name: stri
 
 async function readTakenCourses(courses: Map<string, CatalogCourse>) {
   const user = await getCurrentPasswordUser().catch(() => null);
-  if (!user || !env.DB) return { signedIn: Boolean(user), ids: new Set<string>(), titles: new Set<string>(), rows: 0 };
+  if (!user || !env.DB) return { signedIn: Boolean(user), ids: new Set<string>(), titles: new Set<string>(), rows: 0, completed: [] as TakenRow[] };
   const library = await readTranscriptLibrary(user.id).catch(() => null);
   const rows = library?.activeTranscript?.rows ?? [];
   const statuses = getCourseTranscriptStatuses([...courses.values()], rows);
   // A failed undergraduate course ("recorded") can still be recommended again.
   const ids = new Set([...statuses].filter(([id, status]) => status === "passed" || (status === "recorded" && courses.get(id)?.level !== "大學部")).map(([id]) => id));
   // Parallel sections with the same title count as taken as well.
-  const titles = new Set(rows.filter(({ gradeRaw }) => isCompletedGrade(gradeRaw)).map(({ courseName }) => titleKey(courseName)));
-  return { signedIn: true, ids, titles, rows: rows.length };
+  const done = rows.filter(({ gradeRaw }) => isCompletedGrade(gradeRaw));
+  const titles = new Set(done.map(({ courseName }) => titleKey(courseName)));
+  return { signedIn: true, ids, titles, rows: rows.length, completed: done.map(({ courseName, gradeRaw }) => ({ name: courseName, grade: gradeRaw })) };
 }
 
 function intInRange(value: unknown, fallback: number, min: number, max: number) {
@@ -109,6 +113,7 @@ export async function POST(request: Request) {
   if (!env.OPENAI_API_KEY) {
     return NextResponse.json({ error: "AI 學習路徑尚未設定 OPENAI_API_KEY，請在 .dev.vars 或 Worker secret 加上金鑰。", code: "AI_NOT_CONFIGURED" }, { status: 503 });
   }
+  const questionnaire = normalizeQuestionnaire(body.questionnaire);
   const semesters = intInRange(body.semesters, 4, 1, 8);
   const creditCap = intInRange(body.creditCap, DEFAULT_CREDIT_CAP, 2, 25);
   const start = typeof body.startTerm === "string" && parsePlanTerm(body.startTerm) || nextNccuTerm(new Date());
@@ -122,73 +127,77 @@ export async function POST(request: Request) {
   const usage: TokenUsage[] = [];
 
   try {
-    // Step A: goal -> skills and search keywords.
-    const skills = validateSkillPlan(await requestStructured(skillPlanInstructions, "學習目標：" + goal, "learning_path_skills", skillPlanSchema, signal, usage));
+    // Step A: goal + what the student already knows -> skills (with current level) and search keywords.
+    const background = describeBackground(formatTakenBackground(taken.completed), questionnaire);
+    const skills = validateSkillPlan(await requestStructured(skillPlanInstructions, "學習目標：" + goal + (background ? "\n" + background : ""), "learning_path_skills", skillPlanSchema, signal, usage));
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
 
-    // Step B: deterministic retrieval with the existing course index.
-    const candidates = collectCandidates(skills, courses, (query) => recommendCourses(query, available));
-    if (!candidates.length) return NextResponse.json({ error: "找不到和這個目標相關、而且你還沒修過的政大課程。", skills }, { status: 404 });
+    // Step B: deterministic retrieval with the existing course index. Foundation courses are skipped
+    // for skills the student already has a base in.
+    const retrieved = collectCandidates(skills, courses, (query) => recommendCourses(query, available));
+    if (!retrieved.length) return NextResponse.json({ error: "找不到和這個目標相關、而且你還沒修過的政大課程。", skills }, { status: 404 });
+    const leveled = skipFoundationCandidates(retrieved, skills);
 
-    // Pre-grouping: courses with similar titles are compared by goals and topics (no LLM). Groups
-    // become one slot, groups the student already has a course in are satisfied, and unclear
-    // title matches are passed to the model as hints with their goals.
+    // Ban list, before the model runs: courses equivalent to one the student took (similar title and
+    // agreeing goals/topics) leave the candidate set entirely, so the model cannot select them.
     const toGroupCourse = (course: CatalogCourse): GroupCourse => ({
       id: course.id, title: course.titleZh, goals: course.objectives, description: course.description, program: course.level, topics: course.topics,
     });
     const takenCourseIds = new Set(takenIndex.map(({ course }) => course.id));
-    const clusters = clusterSimilarCourses([...candidates.map(({ course }) => toGroupCourse(course)), ...takenIndex.map(({ course }) => toGroupCourse(course))], goalStats ??= buildTextStats(
+    const clusters = clusterSimilarCourses([...leveled.map(({ course }) => toGroupCourse(course)), ...takenIndex.map(({ course }) => toGroupCourse(course))], goalStats ??= buildTextStats(
       [...courses.values()].map((course) => courseGoalText({ goals: course.objectives, description: course.description }))));
     const titleOf = (id: string) => courses.get(id)?.titleZh ?? id;
-    const { slots, satisfied: preSatisfied, hints } = planCandidateSlots(candidates.map(({ course }) => course.id), takenCourseIds, clusters, titleOf);
-    if (!slots.length) {
-      return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, satisfiedGroups: preSatisfied }, { status: 422 });
+    const banList = buildBanList(leveled.map(({ course }) => course.id), takenCourseIds, clusters.pairs);
+    const bannedIds = new Set(banList.keys());
+    const candidates = leveled.filter(({ course }) => !bannedIds.has(course.id));
+    const skipped = [...banList.values()].map(({ id, kind, takenIds }) => ({ id, title: titleOf(id), takenTitles: takenIds.map(titleOf), kind }));
+    if (!candidates.length) {
+      return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, skipped }, { status: 422 });
     }
+    // Similar candidates become one slot; unclear title matches are passed on as hints with goals.
+    const { slots, hints } = planCandidateSlots(candidates.map(({ course }) => course.id), clusters);
 
-    // Courses the student already took that look like the goal are listed too, flagged, so the
-    // model can tell when a candidate repeats something already learned.
-    const takenCandidates = takenIndex.length
-      ? collectCandidates(skills, courses, (query) => recommendCourses(query, takenIndex), { limit: 12, perKeyword: 6 }) : [];
+    // The student's taken courses go to the model as read-only background (short goals for the ones
+    // related to the goal or behind a ban), never as candidates.
+    const takenRelated = collectCandidates(skills, courses, (query) => recommendCourses(query, takenIndex), { limit: 12, perKeyword: 6 });
+    const relatedIds = [...new Set([...takenRelated.map(({ course }) => course.id), ...skipped.flatMap(({ takenTitles, id }) => banList.get(id)?.takenIds ?? takenTitles)])].slice(0, 16);
+    const backgroundLines = relatedIds.map((id) => JSON.stringify({ title: titleOf(id), goals: (courses.get(id)?.objectives ?? courses.get(id)?.description ?? "").slice(0, 100) }));
+    const otherTaken = [...new Set(takenIndex.filter(({ course }) => !relatedIds.includes(course.id)).map(({ course }) => course.titleZh))].slice(0, 60);
+    const takenText = takenIndex.length
+      ? "已修課程背景（唯讀，不可選）：\n" + backgroundLines.join("\n") + (otherTaken.length ? "\n其他已修：" + otherTaken.join("、") : "") : "";
+    const preferenceLines = describeQuestionnaire(questionnaire).filter((text) => /風格|負擔|補充/u.test(text));
+
     const matchedSkills = new Map(candidates.map(({ course, skills: matched }) => [course.id, matched]));
-    const hintedTaken = new Set([...hints.values()].flat().filter((id) => takenCourseIds.has(id)));
-    const takenLineIds = [...new Set([...takenCandidates.map(({ course }) => course.id), ...hintedTaken])];
-    // Goals are only sent where they are needed to decide: slots with look-alikes and the hinted courses.
-    const withGoals = new Set([...slots.filter(({ id, alternatives }) => alternatives.length || hints.has(id)).map(({ id }) => id), ...hintedTaken]);
+    // Goals are only sent where they are needed to decide: slots with look-alikes.
+    const withGoals = new Set(slots.filter(({ id, alternatives }) => alternatives.length || hints.has(id)).map(({ id }) => id));
     const line = (course: CatalogCourse, extra: Record<string, unknown>) => JSON.stringify({
       id: course.id, title: course.titleZh, credits: course.credits, topics: course.topics,
       ...(course.prerequisites && course.prerequisites !== "無先修設定" ? { prerequisites: course.prerequisites.slice(0, 120) } : {}),
       description: (course.description ?? "").slice(0, 160),
       ...(withGoals.has(course.id) ? { objectives: (course.objectives ?? "").slice(0, 240) } : {}), ...extra,
     });
-    const candidateText = [
-      ...slots.map(({ id, alternatives }) => line(courses.get(id)!, {
-        matchedSkills: matchedSkills.get(id),
-        ...(alternatives.length ? { same_slot_alternatives: alternatives.map(titleOf) } : {}),
-        ...(hints.has(id) ? { possible_substitutes: hints.get(id)!.map((other) => ({ id: other, title: titleOf(other) })) } : {}),
-      })),
-      ...takenLineIds.map((id) => line(courses.get(id)!, { already_taken: true })),
-    ].join("\n");
+    const candidateText = slots.map(({ id, alternatives }) => line(courses.get(id)!, {
+      matchedSkills: matchedSkills.get(id),
+      ...(alternatives.length ? { same_slot_alternatives: alternatives.map(titleOf) } : {}),
+      ...(hints.has(id) ? { possible_substitutes: hints.get(id)!.map((other) => ({ id: other, title: titleOf(other) })) } : {}),
+    })).join("\n");
     const presets = new Map(slots.filter(({ alternatives }) => alternatives.length).map(({ id, alternatives }) => [id, alternatives]));
-    const primaryIds = new Set([...slots.map(({ id }) => id), ...takenLineIds]);
+    const primaryIds = new Set(slots.map(({ id }) => id));
     const alternativePool = new Set([...primaryIds, ...slots.flatMap(({ alternatives }) => alternatives)]);
     const modelSelection = validateCourseSelection(await requestStructured(courseSelectionInstructions, [
       "學習目標：" + goal,
       "希望在 " + semesters + " 個學期內完成，每學期約 " + creditCap + " 學分用於這條路徑。",
-      "能力清單：" + JSON.stringify(skills),
+      "能力清單（level 是學生目前的程度）：" + JSON.stringify(skills.map(({ name, priority, level, levelBasis }) => ({ name, priority, level, basis: levelBasis }))),
+      ...(preferenceLines.length ? ["學生偏好：" + preferenceLines.join("；")] : []),
+      ...(takenText ? [takenText] : []),
       "候選課程（每行一門 JSON）：",
       candidateText,
     ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), primaryIds, skills, alternativePool);
     if (!modelSelection.length) return NextResponse.json({ error: "AI 沒有挑出可用的課程，請換個說法再試。", skills }, { status: 422 });
-    const selection = mergePresetAlternatives(modelSelection, presets, MAX_ALTERNATIVES);
-
-    // A group the student already has a course in is satisfied, so its slot leaves the path.
-    const { selection: remaining, satisfied } = dropSatisfiedGroups(selection, takenCourseIds);
-    const coveredTaken = new Set(preSatisfied.flatMap(({ takenTitles }) => takenTitles));
-    const satisfiedGroups = [...preSatisfied, ...satisfied.map(({ courseId, takenIds }) => ({
-      title: titleOf(courseId), takenTitles: takenIds.map(titleOf),
-    })).filter(({ takenTitles }) => !takenTitles.every((title) => coveredTaken.has(title)))];
+    // Safety net: nothing banned or taken may stay, even if the model sneaks it in.
+    const remaining = dropBannedCourses(mergePresetAlternatives(modelSelection, presets, MAX_ALTERNATIVES), new Set([...bannedIds, ...takenCourseIds]));
     if (!remaining.length) {
-      return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, satisfiedGroups }, { status: 422 });
+      return NextResponse.json({ error: "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, skipped }, { status: 422 });
     }
 
     // Official prerequisites from the syllabus also order the selected courses.
@@ -225,8 +234,12 @@ export async function POST(request: Request) {
       goal, school: "NCCU", startTerm: terms[0].term, semesters, creditCap, skills, courses: pathCourses,
       plan: scheduleLearningPath(pathCourses, terms, creditCap),
       candidateCount: candidates.length,
-      grouping: { slots: slots.length, preGrouped: slots.reduce((sum, { alternatives }) => sum + alternatives.length, 0), hinted: hints.size, satisfiedBeforeModel: preSatisfied.length },
-      satisfiedGroups,
+      grouping: {
+        slots: slots.length, preGrouped: slots.reduce((sum, { alternatives }) => sum + alternatives.length, 0), hinted: hints.size,
+        banned: skipped.length, foundationSkipped: retrieved.length - leveled.length,
+      },
+      skipped: skipped.map(({ title, takenTitles, kind }) => ({ title, takenTitles, kind })),
+      questionnaire,
       usage: {
         calls: usage,
         inputTokens: usage.reduce((sum, item) => sum + item.input, 0),

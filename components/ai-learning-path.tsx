@@ -12,6 +12,7 @@ import {
   DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathSkill,
 } from "../lib/ai-learning-path";
 import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
+import { QUESTIONNAIRE, hasAnswers, normalizeQuestionnaire, sameQuestionnaire, type Questionnaire } from "../lib/ai-learning-path-profile";
 import {
   OVERFLOW_ID, findContainer, layoutFromPlan, moveCourse, reconcileLayout, replaceInLayout, validateLayout, type PathLayout, type PathWarning,
 } from "../lib/ai-learning-path-layout";
@@ -25,11 +26,17 @@ type AiPathResult = {
   courses: PathCourse[];
   candidateCount: number;
   transcript: { signedIn: boolean; rows: number; excludedCourses: number };
+  // Courses left out because the student took them or took an equivalent one (older saved results call this satisfiedGroups).
+  skipped?: { title: string; takenTitles: string[] }[];
   satisfiedGroups?: { title: string; takenTitles: string[] }[];
+  // The questionnaire answers this path was made with.
+  questionnaire?: Questionnaire;
 };
 type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: SwapStep[] };
 
 const storageKey = "course-compass-ai-learning-path";
+const questionnaireKey = "course-compass-ai-learning-path-questionnaire";
+const levelStyles: Record<string, string> = { 入門: "bg-[var(--surface-2)]", 有基礎: "bg-[#e8f1e4] dark:bg-[#26361f]", 進階: "bg-[#e4ecf6] dark:bg-[#1f2d3f]" };
 const semesterChoices = [1, 2, 3, 4, 5, 6, 7, 8];
 const creditChoices = [3, 6, 9, 12, 15, 18];
 const priorityLabels = ["", "核心", "重要", "延伸"];
@@ -57,6 +64,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   openCourse: (courseId: string) => void;
 }) {
   const [goal, setGoal] = useState("");
+  const [questionnaire, setQuestionnaire] = useState<Questionnaire>({});
   const [semesters, setSemesters] = useState(4);
   const [creditCap, setCreditCap] = useState(DEFAULT_CREDIT_CAP);
   const [result, setResult] = useState<AiPathResult | null>(null);
@@ -70,6 +78,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
 
   useEffect(() => {
     queueMicrotask(() => {
+      try { setQuestionnaire(normalizeQuestionnaire(JSON.parse(localStorage.getItem(questionnaireKey) ?? "null"))); } catch { /* optional */ }
       const stored = readStoredResult();
       if (!stored) return;
       const start = parsePlanTerm(stored.startTerm);
@@ -103,6 +112,13 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout, swaps })); } catch { /* storage is optional */ }
   }, [result, semesters, creditCap, manualLayout, swaps]);
 
+  const answerQuestionnaire = (next: Questionnaire) => {
+    const clean = normalizeQuestionnaire(next);
+    setQuestionnaire(clean);
+    try { localStorage.setItem(questionnaireKey, JSON.stringify(clean)); } catch { /* storage is optional */ }
+  };
+  const questionnaireChanged = Boolean(result) && !sameQuestionnaire(questionnaire, result?.questionnaire);
+
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -134,7 +150,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
       const response = await fetch("/api/learning-path/ai", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ goal: goal.trim(), semesters, creditCap, school: "NCCU" }),
+        body: JSON.stringify({ goal: goal.trim(), semesters, creditCap, school: "NCCU", questionnaire }),
       });
       const data = await response.json().catch(() => null) as (AiPathResult & { error?: string }) | null;
       if (!response.ok || !data || data.error) throw new Error(data?.error ?? "目前無法產生學習路徑，請稍後再試。");
@@ -200,6 +216,26 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           placeholder="例如：我想做 app、想往資料分析發展、想學會做遊戲"
           className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5 text-base font-normal" />
       </label>
+      <details className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-sm">
+        <summary className="cursor-pointer font-bold">小問卷（選填）{hasAnswers(questionnaire) && <span className="ml-2 font-normal text-[var(--subtle-text)]">已填 {Object.keys(questionnaire).length} 項</span>}</summary>
+        <p className="mt-2 text-[var(--subtle-text)]">可以跳過。已匯入的成績優先，問卷只補足沒有修課紀錄的部分；{signedIn ? "" : "沒登入時特別有用。"}答案會存在這台裝置，按「{result ? "重新產生" : "產生路徑"}」才會套用。</p>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          {QUESTIONNAIRE.map((question) => <label key={question.id} className="grid gap-1 font-bold">
+            {question.label}
+            <select value={questionnaire[question.id] ?? ""} onChange={(event) => answerQuestionnaire({ ...questionnaire, [question.id]: event.target.value })}
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 font-normal">
+              <option value="">不回答</option>
+              {question.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>)}
+          <label className="grid gap-1 font-bold sm:col-span-2">補充（選填，80 字內）
+            <input value={questionnaire.note ?? ""} maxLength={80} onChange={(event) => setQuestionnaire((current) => ({ ...current, note: event.target.value }))}
+              onBlur={() => answerQuestionnaire(questionnaire)} placeholder="例如：高中學過 Python、想做手機遊戲"
+              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 font-normal" />
+          </label>
+        </div>
+        {hasAnswers(questionnaire) && <button type="button" className="mt-2 font-bold underline" onClick={() => answerQuestionnaire({})}>清除答案</button>}
+      </details>
       <div className="roadmap-heading">
         <div className="roadmap-selectors">
           <label>幾學期內修完
@@ -226,14 +262,19 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     {loading && <p className="mt-3" role="status">正在拆解目標、檢索課程並排課，大約需要十幾秒。</p>}
     {result && plan && layout && <>
       <div className="mt-4 flex flex-wrap gap-2" aria-label="需要的能力">
-        {result.skills.map((skill) => <span key={skill.name} className="rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-sm font-bold">
-          {skill.name} · {priorityLabels[skill.priority]}
-        </span>)}
+        {result.skills.map((skill) => <div key={skill.name} className="grid gap-1" data-skill={skill.name}>
+          <span className="rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-sm font-bold">
+            {skill.name} · {priorityLabels[skill.priority]}
+            {skill.level && <span className={"ml-2 rounded-full border border-[var(--border)] px-2 py-0.5 text-xs " + levelStyles[skill.level]} title={skill.levelBasis}>目前：{skill.level}</span>}
+          </span>
+          {skill.level && skill.levelBasis && <span className="px-2 text-xs text-[var(--subtle-text)]">{skill.levelBasis}</span>}
+        </div>)}
       </div>
+      {questionnaireChanged && <p className="text-sm font-bold" role="status">問卷答案和這份路徑使用的不同，按「重新產生」才會套用。</p>}
       <p className="text-sm">目標「{result.goal}」・從 {result.candidateCount} 門候選課中挑出 {courses.length} 門
         {result.transcript.excludedCourses > 0 && "・已排除 " + result.transcript.excludedCourses + " 門修過的課"}。調整學期數或學分上限會直接重排，不會重新呼叫 AI。</p>
-      {result.satisfiedGroups && result.satisfiedGroups.length > 0 && <p className="text-sm">
-        已略過你修過相近課程的項目：{result.satisfiedGroups.map(({ title, takenTitles }) => title + "（已修 " + takenTitles.join("、") + "）").join("；")}。</p>}
+      {(result.skipped ?? result.satisfiedGroups ?? []).length > 0 && <p className="text-sm" data-skipped>
+        因為你已經修過相同或相近的課而略過：{(result.skipped ?? result.satisfiedGroups ?? []).map(({ title, takenTitles }) => title + "（已修 " + takenTitles.join("、") + "）").join("；")}。</p>}
       <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-[var(--subtle-text)]">用課程左邊的把手拖曳，可調整學期內順序、換學期，或移進移出延伸選修；鍵盤可按空白鍵拿起、方向鍵移動。</span>
         {manualLayout && <button type="button" onClick={discardManual}
