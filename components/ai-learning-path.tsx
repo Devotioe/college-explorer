@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type 
 import {
   DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathSkill,
 } from "../lib/ai-learning-path";
+import { profileHref } from "../lib/profile-records";
 import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
 import { QUESTIONNAIRE, hasAnswers, normalizeQuestionnaire, sameQuestionnaire, type Questionnaire } from "../lib/ai-learning-path-profile";
 import {
@@ -256,7 +257,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         </button>
       </div>
       {!signedIn ? <p className="text-sm">未登入時不會排除已修過的課。<button type="button" className="font-bold underline" onClick={openTranscript}>登入並匯入成績</button>可以讓推薦更準。</p>
-        : !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<button type="button" className="font-bold underline" onClick={openTranscript}>匯入成績</button></p>}
+        : !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<a className="font-bold underline" href={profileHref("transcripts")}>到個人檔案匯入成績</a></p>}
     </form>
     {error && <p className="mt-3 font-bold text-[#d65f43]" role="alert">{error}</p>}
     {loading && <p className="mt-3" role="status">正在拆解目標、檢索課程並排課，大約需要十幾秒。</p>}

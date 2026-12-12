@@ -442,6 +442,17 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、問卷與程度）。
 - 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
 
+## 個人檔案與帳號選單
+
+- 右上角的頭像（`components/account-menu.tsx`）：已登入時點開選單，有「我的檔案、上傳成績單、我的吉祥物、修課紀錄、登出」，各自連到 `/profile` 的對應分頁（`#account`、`#transcripts`、`#mascot`、`#records`）；未登入時是「登入 / 註冊」按鈕，開啟原本的登入視窗（`components/auth-dialog.tsx`）。選單使用 Radix 的 DropdownMenu，支援鍵盤與觸控。
+- `/profile`（`app/profile/page.tsx` 伺服端讀取使用者與成績單庫，`components/profile-view.tsx` 負責互動）：
+  - 帳號資訊：顯示名稱與 Email、登出。後端目前沒有修改帳號資料的 API，所以只讀。
+  - 成績單：開啟原本的上傳視窗（JSON 優先，OCR 備援），並列出所有成績單，可設為「使用中」（`PATCH /api/transcripts/:id`）、查看分析（`/transcripts/:id`）或刪除。AI 學習路徑與課程地圖讀取的是使用中的那份。
+  - 我的吉祥物：`components/study-profile-panel.tsx`（原本在首頁底部的政大修課分布）加上吉祥物大圖。
+  - 修課紀錄：使用中成績單依學期分組，顯示學分、成績、狀態與每學期／總計的修習學分、實得學分、加權平均（`lib/profile-records.ts`，已有單元測試）。
+  - 未登入時顯示登入提示。
+- 首頁只留一個小連結：學習路徑頁的「管理成績單」與 AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
+
 ## Current limitations
 
 - 語意推薦採中英文概念與別名規則加權檢索。索引隨課程 seed 更新，未收錄的概念使用文字比對。
