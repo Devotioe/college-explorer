@@ -227,6 +227,9 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `OPENAI_API_KEY` | 成績單 OCR 呼叫 OpenAI 的金鑰。本機放在根目錄 `.dev.vars`，部署時設為 Worker Secret |
 | `OPENAI_OCR_MODEL` | 選填，指定 OCR 模型，預設 `gpt-4.1` |
 | `OPENAI_LEARNING_PATH_MODEL` | 選填，指定 AI 學習路徑模型，預設 `gpt-4.1-mini`（同樣使用 `OPENAI_API_KEY`） |
+| `OPENAI_LEARNING_PATH_SKILLS_MODEL` | 選填，第一階段（目標拆成能力）的模型；未設定時沿用 `OPENAI_LEARNING_PATH_MODEL`，再預設 `gpt-4.1-mini` |
+| `OPENAI_LEARNING_PATH_SELECT_MODEL` | 選填，第二階段（挑課與排序）的模型；未設定時沿用 `OPENAI_LEARNING_PATH_MODEL`，再預設 `gpt-4.1-mini` |
+| `OPENAI_LEARNING_PATH_SKILLS_REASONING` / `OPENAI_LEARNING_PATH_SELECT_REASONING` | 選填，推理強度 `minimal`／`low`／`medium`／`high`；只有該階段模型支援推理（gpt-5 系列、o 系列）時才送出 `reasoning: { effort }` |
 | `COURSE_COMPASS_PYTHON` | 選填，本機 OCR 前處理使用的 Python 路徑；未設定時 macOS／Linux 使用 `python3` |
 
 `.dev.vars` 與 `.env*` 已列入 `.gitignore`。Worker 可用的 binding 與變數型別定義在 `cloudflare-env.d.ts`（`DB`、`BUCKET`、`OPENAI_API_KEY`、`OPENAI_OCR_MODEL`、`OPENAI_LEARNING_PATH_MODEL`）。
@@ -431,7 +434,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 開課學期推測：課程目錄與下學期開課快照只涵蓋部分下學期開課，只在上學期有紀錄不代表下學期不開，因此只有上學期紀錄、或上下學期都有紀錄的課都視為「開課學期不限」；只有下學期紀錄（或下學期紀錄至少是上學期的 4 倍）才視為「通常下學期開」；沒有紀錄則標為待確認並視為都可。
 - 下一個學期：8 月到隔年 1 月規劃下學期（例如 2026/12 → 115-2），2 到 7 月規劃下一學年上學期。
 - 學校：v1 只支援政大。成績匯入目前只支援政大，所以有成績的使用者一律以政大推薦；其他學校的請求會回 400。
-- 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM（約 9–10k 輸入 token）。
+- 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM（約 9–10k 輸入 token）。兩個階段可以分別指定模型：`OPENAI_LEARNING_PATH_SKILLS_MODEL`（第一階段）與 `OPENAI_LEARNING_PATH_SELECT_MODEL`（第二階段），未設定時沿用 `OPENAI_LEARNING_PATH_MODEL`；推理模型可用 `OPENAI_LEARNING_PATH_SKILLS_REASONING`／`OPENAI_LEARNING_PATH_SELECT_REASONING` 設定強度，並會自動保留足夠的輸出 token 上限避免 JSON 被截斷（截斷時回 502 與 `AI_OUTPUT_INCOMPLETE`）。回應的 `usage.calls` 會列出每階段的模型、輸入／輸出 token、推理 token（若有回報）與耗時。所有階段共用同一個 `OPENAI_API_KEY`。
 - 排序理由：每門課除了 `reason`（為什麼適合這個目標）還有 `order_reason`（一句話說明在先後順序中的位置，著重依賴關係，不寫具體學期）。能力名稱一律使用繁體中文。
 - 可替換課程：功能相近的課分成一組，只有一門進入路徑，其餘放在它的 `alternatives`（每項含 `course_id` 與一句 `note`）。分組先由程式預先做（見「預先分組」），LLM 只補判斷模糊的部分。伺服器端驗證：主要課必須在候選清單內，alternatives 可以是同組的相近課，不能同時在路徑和替換清單、也不能出現在兩個組。
 - 預先分組（`lib/ai-learning-path-groups.ts`，不呼叫 LLM）：先正規化課名（去掉（一）（二）、概論、導論、入門、實習、基礎等字樣，全半形統一），只有課名相同或一個包含另一個（多出 3 字以內）的課才會互相比較，不同級數（（一）和（二））、實習和講授、初級和中級、大學部和研究所一律不比。比較時看課程目標的 TF-IDF 相似度（中文雙字詞＋英文詞）和課程主題標籤的重疊度：目標相似度夠高，或「課名相同且主題標籤重疊 ≥ 0.5」就歸為一組（取排名最前的當代表，其餘放進它的 alternatives）；課名相近但證據不足的標成「可能可替換」，連同課程目標一起交給 LLM 判斷。專題、研討、研究方法這類通用課名只在課程目標幾乎相同時才合併。實測發現真正可替換的入門課（程式設計、計算機程式設計、程式設計概論…）目標文字常是不同語言或不同程式語言，字面相似度只有 0.00–0.15，所以主題標籤是必要的輔助訊號。只有進入 LLM 的「分組代表」與「可能可替換」的課才附課程目標，其他候選只送 id、課名、學分、主題與截短的簡介，輸入 token 從約 17.5–19k 降到約 9k。

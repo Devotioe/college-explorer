@@ -12,6 +12,7 @@ import {
 import {
   describeBackground, describeQuestionnaire, formatTakenBackground, normalizeQuestionnaire, skipFoundationCandidates, type TakenRow,
 } from "../../../../lib/ai-learning-path-profile";
+import { readStructuredOutput, stageSettings, type Stage } from "../../../../lib/ai-learning-path-models";
 import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
 import { indexRecommendationCourses, recommendCourses } from "../../../../lib/course-recommendations";
 import { getCurrentPasswordUser } from "../../../../lib/password-auth";
@@ -35,31 +36,29 @@ function buildCatalog() {
   return { courses, index: indexRecommendationCourses([...courses.values()]) };
 }
 
-function extractOutputText(payload: unknown) {
-  const response = payload as { output?: Array<{ content?: Array<{ type?: string; text?: string }> }> };
-  for (const item of response.output ?? []) {
-    for (const content of item.content ?? []) if (content.type === "output_text" && content.text) return content.text;
-  }
-  return null;
-}
-
 class UpstreamError extends Error {
   constructor(message: string, readonly code: string, readonly status?: number) { super(message); }
 }
 
-type TokenUsage = { input: number; output: number; model: string };
+type TokenUsage = {
+  stage: Stage; model: string; input: number; output: number; reasoningTokens?: number; ms: number; status?: string;
+};
 
-async function requestStructured(instructions: string, input: string, name: string, schema: Record<string, unknown>, signal: AbortSignal, usage: TokenUsage[]) {
+async function requestStructured(stage: Stage, instructions: string, input: string, name: string, schema: Record<string, unknown>, signal: AbortSignal, usage: TokenUsage[]) {
+  const settings = stageSettings(env, stage);
+  const started = Date.now();
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + env.OPENAI_API_KEY },
     signal,
     body: JSON.stringify({
-      model: env.OPENAI_LEARNING_PATH_MODEL ?? "gpt-4.1-mini",
+      model: settings.model,
       store: false,
       instructions,
       input: [{ role: "user", content: [{ type: "input_text", text: input }] }],
       text: { format: { type: "json_schema", name, strict: true, schema } },
+      ...(settings.reasoning ? { reasoning: { effort: settings.reasoning } } : {}),
+      ...(settings.maxOutputTokens ? { max_output_tokens: settings.maxOutputTokens } : {}),
     }),
   }).catch(() => null);
   if (!response?.ok) {
@@ -70,12 +69,25 @@ async function requestStructured(instructions: string, input: string, name: stri
       }
     }
     const detail = response ? await response.text().catch(() => "") : "network error";
-    console.error("AI learning path request failed", response?.status, detail.slice(0, 300));
+    console.error("AI learning path request failed", stage, settings.model, response?.status, detail.slice(0, 300));
     throw new UpstreamError("AI 服務暫時無法使用，請稍後再試。", "AI_UNAVAILABLE", response?.status);
   }
-  const payload = await response.json().catch(() => null) as { usage?: { input_tokens?: number; output_tokens?: number }; model?: string } | null;
-  if (payload?.usage) usage.push({ input: payload.usage.input_tokens ?? 0, output: payload.usage.output_tokens ?? 0, model: payload.model ?? "" });
-  const text = extractOutputText(payload);
+  const payload = await response.json().catch(() => null) as {
+    status?: string; model?: string;
+    usage?: { input_tokens?: number; output_tokens?: number; output_tokens_details?: { reasoning_tokens?: number } };
+  } | null;
+  if (payload?.usage) {
+    const reasoningTokens = payload.usage.output_tokens_details?.reasoning_tokens;
+    usage.push({
+      stage, model: payload.model ?? settings.model, input: payload.usage.input_tokens ?? 0, output: payload.usage.output_tokens ?? 0,
+      ...(typeof reasoningTokens === "number" ? { reasoningTokens } : {}), ms: Date.now() - started, ...(payload.status ? { status: payload.status } : {}),
+    });
+  }
+  const { outcome, text, reason } = readStructuredOutput(payload);
+  if (outcome === "incomplete") {
+    console.error("AI learning path output incomplete", stage, settings.model, reason);
+    throw new UpstreamError("AI 的回覆在完成前被截斷，請再試一次；若持續發生，可以把推理強度調低。", "AI_OUTPUT_INCOMPLETE");
+  }
   try {
     return text ? JSON.parse(text) as unknown : null;
   } catch {
@@ -123,13 +135,13 @@ export async function POST(request: Request) {
   const isTaken = (course: CatalogCourse) => taken.ids.has(course.id) || taken.titles.has(titleKey(course.title));
   const available = index.filter(({ course }) => !isTaken(course));
   const takenIndex = index.filter(({ course }) => isTaken(course));
-  const signal = AbortSignal.timeout(60_000);
+  const signal = AbortSignal.timeout(150_000);
   const usage: TokenUsage[] = [];
 
   try {
     // Step A: goal + what the student already knows -> skills (with current level) and search keywords.
     const background = describeBackground(formatTakenBackground(taken.completed), questionnaire);
-    const skills = validateSkillPlan(await requestStructured(skillPlanInstructions, "學習目標：" + goal + (background ? "\n" + background : ""), "learning_path_skills", skillPlanSchema, signal, usage));
+    const skills = validateSkillPlan(await requestStructured("skills", skillPlanInstructions, "學習目標：" + goal + (background ? "\n" + background : ""), "learning_path_skills", skillPlanSchema, signal, usage));
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
 
     // Step B: deterministic retrieval with the existing course index. Foundation courses are skipped
@@ -184,7 +196,7 @@ export async function POST(request: Request) {
     const presets = new Map(slots.filter(({ alternatives }) => alternatives.length).map(({ id, alternatives }) => [id, alternatives]));
     const primaryIds = new Set(slots.map(({ id }) => id));
     const alternativePool = new Set([...primaryIds, ...slots.flatMap(({ alternatives }) => alternatives)]);
-    const modelSelection = validateCourseSelection(await requestStructured(courseSelectionInstructions, [
+    const modelSelection = validateCourseSelection(await requestStructured("select", courseSelectionInstructions, [
       "學習目標：" + goal,
       "希望在 " + semesters + " 個學期內完成，每學期約 " + creditCap + " 學分用於這條路徑。",
       "能力清單（level 是學生目前的程度）：" + JSON.stringify(skills.map(({ name, priority, level, levelBasis }) => ({ name, priority, level, basis: levelBasis }))),
