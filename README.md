@@ -34,7 +34,7 @@
 - 政大課程詳情依教師整理多篇 Dcard 修課心得，顯示教學、作業、評量、修課建議和原文連結
 - 課程、開課班次、主題與推薦地圖的 Drizzle schema/migrations
 
-目前課程探索資料共 4,799 門：清大 2,353 門、政大 2,446 門。清大基本課表來自校方每日更新的開放 JSON，並以 NTHUMods 公開索引補充 1,872 門可取得的課程大綱；政大資料則包含歷年代表課程、簡介、目標與大綱連結。Dcard 評價覆蓋率與配對結果見 `data/dcard/processed/quality-report.json`。
+目前課程探索資料共 4,804 門：清大 2,353 門、政大 2,451 門。清大基本課表來自校方每日更新的開放 JSON，並以 NTHUMods 公開索引補充 1,872 門可取得的課程大綱；政大資料則包含歷年代表課程、簡介、目標與大綱連結。Dcard 評價覆蓋率與配對結果見 `data/dcard/processed/quality-report.json`。
 
 ## Architecture
 
@@ -43,6 +43,205 @@
 - Tailwind CSS / shadcn UI
 - Cloudflare Workers + D1
 - Drizzle ORM
+
+### 技術棧
+
+| 層級 | 使用技術 |
+| --- | --- |
+| 前端 | React 19、Next.js 16 App Router 寫法（頁面與 API route）、Tailwind CSS 4、shadcn/ui 元件（`components/ui`，Radix UI / Base UI）、lucide-react 圖示、pdfjs-dist（在瀏覽器把成績單 PDF 轉成影像） |
+| 執行框架 | vinext（以 Vite 8 執行 Next.js 風格的 App Router）＋ `@cloudflare/vite-plugin`，正式環境跑在 Cloudflare Workers（`worker/index.ts`） |
+| 後端 API | `app/api/**/route.ts`，在 Worker 內執行；用 zod 驗證部分請求 |
+| 資料庫 | Cloudflare D1（SQLite，binding 名稱 `DB`），以 Drizzle ORM 存取，migrations 在 `drizzle/` |
+| 課程資料 | 隨程式碼提交的 JSON 快照（`data/`），建置時打包進 Worker |
+| 成績單 OCR | OpenAI Responses API（伺服器端呼叫）；本機開發時另以 Python + OpenCV（`scripts/transcript-preprocess.py`）做影像前處理 |
+| 測試 | Node.js 內建 test runner（`tests/*.test.mjs`）、Python `unittest`（`tests/test_transcript_preprocess.py`） |
+
+專案由 OpenAI Sites 的 vinext 範本建立（`package.json` 名稱仍是 `site-creator-vinext-starter`），`.openai/hosting.json` 設定 D1 binding 為 `DB`。`lib/connector*`、`scripts/connector-preview/` 與 `components/connector-error.tsx` 屬於範本的 connector 預覽機制，目前的課程功能沒有使用。
+
+### 架構圖
+
+```mermaid
+flowchart LR
+  subgraph Browser["瀏覽器"]
+    UI["app/page.tsx<br/>探索／學習路徑／收藏／課表"]
+    TR["components/transcript-dialog.tsx<br/>+ lib/transcript-scan-client.ts<br/>pdfjs 轉圖、成績核對"]
+    RESULT["app/transcripts/[id]/page.tsx<br/>成績單結果頁（伺服器元件）"]
+    LS[("localStorage<br/>收藏、課表、主題")]
+  end
+
+  subgraph Dev["本機開發（Vite dev server）"]
+    PRE["/__course_compass/transcript-preprocess<br/>scripts/vite/transcript-preprocess-plugin.mjs"]
+    PY["scripts/transcript-preprocess.py<br/>Python + OpenCV"]
+  end
+
+  subgraph Worker["Cloudflare Worker（worker/index.ts → vinext）"]
+    COURSES["/api/courses<br/>/api/courses/:id<br/>/api/courses/bootstrap"]
+    SEM["/api/semantic-search<br/>lib/course-recommendations.ts"]
+    AUTH["/api/auth/*<br/>lib/password-auth.ts"]
+    MAPS["/api/maps*<br/>app/api/maps/owner.ts"]
+    OCR["/api/ocr/transcript<br/>/api/ocr/transcript/course-titles"]
+    TRANS["/api/transcripts*<br/>lib/transcript-library.ts"]
+    DATA[("data/*.json 快照<br/>course-seed、offerings、<br/>continuations、curricula、Dcard…")]
+  end
+
+  D1[("Cloudflare D1<br/>courses、course_offerings、course_topics、<br/>password_users、password_sessions、<br/>recommendation_maps、transcript_*")]
+  OPENAI["OpenAI Responses API"]
+
+  UI -->|fetch| COURSES
+  UI -->|有查詢字串時| SEM
+  UI --> AUTH
+  UI --> MAPS
+  UI --> TRANS
+  UI <--> LS
+  TR -->|每頁影像| PRE --> PY
+  TR -->|校正後影像| OCR
+  TR -->|確認後保存| TRANS
+  RESULT --> TRANS
+  COURSES --> D1
+  COURSES -.->|詳情補充| DATA
+  SEM --> DATA
+  AUTH --> D1
+  MAPS --> D1
+  TRANS --> D1
+  TRANS -.-> DATA
+  OCR --> OPENAI
+  OCR -.->|課名配對| DATA
+```
+
+### 目錄結構
+
+```text
+app/
+  page.tsx                  首頁（"use client"），以 view 狀態切換探索、學習路徑、收藏、課表
+  layout.tsx                根版面與 metadata
+  transcripts/[id]/page.tsx 已確認成績單的結果頁（伺服器元件，需登入）
+  api/
+    courses/                課程列表、詳情、seed 匯入 bootstrap
+    semantic-search/        自然語言概念檢索
+    auth/                   註冊、登入、登出、目前使用者
+    maps/                   個人推薦地圖
+    ocr/transcript/         成績單 OCR 與課名校正
+    transcripts/            已確認成績單的保存、清單與管理
+components/                 課程比較、課表、學習路徑／系定必修、成績單對話框
+components/ui/              shadcn/ui 元件
+hooks/use-course-catalog.ts 課程 bootstrap、完整目錄載入、分頁探索
+lib/                        領域邏輯（搜尋推薦、課程地圖、必修、成績單解析、修課分析、帳號）
+data/                       課程與評價資料快照（JSON、CSV、SQLite 存檔）
+db/                         Drizzle schema 與 D1 連線（getDb）
+drizzle/                    D1 migrations（0000–0005）
+scripts/                    資料更新腳本、OCR 前處理、vinext／Sites 工具腳本
+tests/                      單元測試
+worker/index.ts             Worker 進入點，轉交給 vinext 的 fetch handler
+vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛設定
+```
+
+### 前端
+
+- `app/page.tsx` 是單一 client component，用 `useState` 管理 `view`（`discover`、`map`、`favorites`、`plan`），沒有另外的狀態管理或路由函式庫。`/?view=map` 會直接開啟學習路徑。
+- 課程資料透過 `hooks/use-course-catalog.ts` 取得：
+  - `useCourseCatalogBootstrap`：呼叫 `/api/courses/bootstrap`，必要時分批把 seed 匯入 D1。
+  - `useCourseDiscovery`：探索頁分頁查詢。有查詢字串時先呼叫 `POST /api/semantic-search`，沒有結果或失敗時改用 `GET /api/courses?q=`。
+  - `useFullCourseCatalog`：學習路徑、收藏、課表需要時，以每頁 500 筆載入完整課程目錄。
+- 收藏（`course-compass-favorites`）、課表（`course-compass-plan`）與主題（`course-compass-theme`）存在瀏覽器 `localStorage`。
+- 登入後，首頁以 `GET /api/transcripts?summary=1` 取得成績單清單、目前分析來源與其修課分析（`studyProfile`），供學習路徑比對已修課程。
+
+### 後端 API
+
+| 路徑 | 說明 | 資料來源 |
+| --- | --- | --- |
+| `GET /api/courses` | 課程分頁、關鍵字搜尋與學校／層級／語言篩選 | D1 |
+| `GET /api/courses/:id` | 課程詳情、簡介與學習成效重點、政大開課班次、Dcard 教師心得 | D1 + `data/` 快照 |
+| `GET\|POST /api/courses/bootstrap` | 查詢及分批匯入 seed 到 D1 | `data/course-seed.json` |
+| `POST /api/semantic-search` | 自然語言概念檢索，回傳命中來源片段 | `data/course-seed.json` |
+| `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
+| `GET\|POST /api/maps`、`PATCH\|DELETE /api/maps/:id` | 個人推薦地圖 | D1 |
+| `POST /api/learning-path/ai` | AI 學習路徑：拆解目標、檢索候選課、挑課並排學期（登入時排除已修課） | OpenAI + `data/course-seed.json` + D1 成績單 |
+| `POST /api/ocr/transcript` | 成績單方向判斷與課程欄位 OCR（需登入） | OpenAI + 政大課程目錄 |
+| `POST /api/ocr/transcript/course-titles` | 以政大課程目錄校正 OCR 課名（需登入） | 政大課程目錄 |
+| `GET\|POST /api/transcripts` | 列出及保存使用者確認後的成績單課程（需登入） | D1 |
+| `GET /api/transcripts?summary=1` | 成績單清單、目前分析來源及修課分析（需登入） | D1 |
+| `GET\|PATCH\|DELETE /api/transcripts/:id` | 讀取、重新命名、設為分析來源或刪除成績單（需登入） | D1 |
+
+補充：
+
+- 語意搜尋並非 embedding 或 LLM，而是 `lib/course-recommendations.ts` 內建的中英文概念與別名規則加權比對。
+- 地圖的擁有者由 `app/api/maps/owner.ts` 決定：優先使用 Email 帳號（`password:<id>`），否則沿用舊的 ChatGPT 身分。
+- `POST /api/courses/bootstrap` 沒有管理權限限制（見「Current limitations」）。
+
+### 資料
+
+**D1 資料表**（`db/schema.ts`）
+
+| 資料表 | 內容 |
+| --- | --- |
+| `courses` | 課程主檔：學校、課號、中英文課名、開課單位、學分、層級、主題、簡介、目標、先修、大綱連結等 |
+| `course_offerings` | seed 內的開課資訊（學期、班次、教師、語言、時間） |
+| `course_topics` | 課程與主題對照 |
+| `password_users`、`password_sessions` | Email 帳號（PBKDF2 雜湊）與工作階段（HttpOnly cookie `course_compass_session`） |
+| `recommendation_maps` | 個人推薦地圖，內容以 JSON 字串存在 `payload` |
+| `transcript_uploads`、`transcript_course_rows` | 已確認的成績單（檔名、本科系、入學年度）與其課程列（學期、課名、課號、學分、成績） |
+| `transcript_analysis_sources` | 每位使用者目前用來分析的成績單 |
+
+**靜態資料快照**（`data/`）
+
+| 檔案 | 內容 |
+| --- | --- |
+| `course-seed.json` | 課程探索主資料，共 4,804 門（政大 2,451、清大 2,353），每筆含 `course` 與 `offerings` |
+| `nccu-course-index.json` | 政大課程索引 |
+| `nccu-offerings.json` | 政大 111-1 至 115-1 官方開課班次快照 |
+| `nccu-transcript-catalog.json` | 成績單課名配對用的政大歷年課程目錄（100-1 至 115-1） |
+| `nccu-undergraduate-curricula.json` | 政大各系學士班必修科目表 |
+| `course-continuations.json` | 課程地圖的延伸課程建議（由 `npm run courses:continuations` 產生） |
+| `course-highlights.json`、`course-english-highlights.json` | 人工整理的課程重點與英文摘要 |
+| `nccu-accounting-course-supplements.json` | 政大會計相關課程補充 |
+| `nthu-course-syllabus.json` | 清大課程大綱 |
+| `nccu_courses/` | 政大歷年課程原始 CSV／XLSX |
+| `dcard/` | Dcard 心得蒐集、清理與發布結果（`processed/published.json`） |
+
+### 主要資料流
+
+**課程探索**
+
+1. `scripts/` 的資料更新腳本產生 `data/course-seed.json` 等快照。
+2. 首頁載入時，`/api/courses/bootstrap` 檢查 D1 的課程數是否與 seed 一致，不一致就分批匯入。
+3. 探索頁依查詢字串走語意檢索或 D1 關鍵字查詢，回傳的列表項目由 `lib/course-list-item.ts` 補上延伸建議、政大班次課號等。
+4. 開啟課程詳情時呼叫 `/api/courses/:id`，合併 D1 內容與快照中的重點、開課班次和 Dcard 心得。
+
+**學習路徑與必修**
+
+- `lib/course-map.ts` 依先修條件、主題關聯與 `course-continuations.json` 建立前置分支、延伸建議與逐學期順序，並比對成績單已修課程。
+- `lib/curricula.ts` 合併已核對的系定必修與 `nccu-undergraduate-curricula.json`，由 `components/course-roadmap.tsx` 顯示系定必修進度。
+
+**成績單 OCR 與修課分析**
+
+1. 瀏覽器（`lib/transcript-scan-client.ts`）用 pdfjs 把 PDF 轉成影像。
+2. 本機開發時，影像送到 Vite 的 `/__course_compass/transcript-preprocess`，由 `scripts/transcript-preprocess.py` 以 OpenCV 校正、增強並偵測表格欄位。這個端點只在 `npm run dev` 提供，且只接受本機請求。
+3. 校正後的影像送到 `POST /api/ocr/transcript`，伺服器以 `OPENAI_API_KEY` 呼叫 OpenAI Responses API 的結構化輸出，再用政大課程目錄比對課名；課名校正另呼叫 `/api/ocr/transcript/course-titles`。
+4. 使用者在對話框核對學期、課名、學分與成績後，`POST /api/transcripts` 保存到 D1。原始檔不會寫入資料庫。
+5. `lib/transcript-library.ts` 讀取確認後的課程列，交給 `lib/nccu-study-profile.ts` 分析系所分布與吉祥物；`/transcripts/[id]` 顯示結果頁。
+
+### 環境變數與設定
+
+| 名稱 | 用途 |
+| --- | --- |
+| `OPENAI_API_KEY` | 成績單 OCR 呼叫 OpenAI 的金鑰。本機放在根目錄 `.dev.vars`，部署時設為 Worker Secret |
+| `OPENAI_OCR_MODEL` | 選填，指定 OCR 模型，預設 `gpt-4.1` |
+| `OPENAI_LEARNING_PATH_MODEL` | 選填，指定 AI 學習路徑模型，預設 `gpt-4.1-mini`（同樣使用 `OPENAI_API_KEY`） |
+| `OPENAI_LEARNING_PATH_SKILLS_MODEL` | 選填，第一階段（目標拆成能力）的模型；未設定時沿用 `OPENAI_LEARNING_PATH_MODEL`，再預設 `gpt-4.1-mini` |
+| `OPENAI_LEARNING_PATH_SELECT_MODEL` | 選填，第二階段（挑課與排序）的模型；未設定時沿用 `OPENAI_LEARNING_PATH_MODEL`，再預設 `gpt-4.1-mini` |
+| `OPENAI_LEARNING_PATH_SKILLS_REASONING` / `OPENAI_LEARNING_PATH_SELECT_REASONING` | 選填，推理強度 `minimal`／`low`／`medium`／`high`；只有該階段模型支援推理（gpt-5 系列、o 系列）時才送出 `reasoning: { effort }` |
+| `COURSE_COMPASS_PYTHON` | 選填，本機 OCR 前處理使用的 Python 路徑；未設定時 macOS／Linux 使用 `python3` |
+
+`.dev.vars` 與 `.env*` 已列入 `.gitignore`。Worker 可用的 binding 與變數型別定義在 `cloudflare-env.d.ts`（`DB`、`BUCKET`、`OPENAI_API_KEY`、`OPENAI_OCR_MODEL`、`OPENAI_LEARNING_PATH_MODEL`）。
+
+### 測試
+
+```bash
+node --experimental-strip-types --test tests/*.test.mjs
+python -m unittest discover -s tests -p 'test_*.py'
+```
+
+第一行涵蓋搜尋推薦、課程地圖、課表、課程比較、必修、政大開課班次、修課分析、成績單核對與 Dcard 資料處理等 `lib/` 模組。第二行測試 OCR 前處理腳本，請用已安裝 OpenCV 與 NumPy 的 Python 執行。Python 測試會產生 `__pycache__/` 資料夾，目前未列入 `.gitignore`。
 
 主要 API：
 
@@ -54,6 +253,7 @@
 - `POST /api/semantic-search`：用公開課程資料中的課名、標籤、完整簡介及目標／大綱檢索，依命中概念和欄位排序並回傳來源片段
 - `POST /api/auth/register|login|logout`、`GET /api/auth/me`：帳號與登入工作階段
 - `POST /api/ocr/transcript`：成績單 OCR 與政大課程比對
+- `POST /api/ocr/transcript/course-titles`：以政大課程目錄校正 OCR 課名
 - `GET|POST /api/transcripts`：列出及保存使用者確認後的成績單課程
 - `GET /api/transcripts?summary=1`：讀取成績單清單、目前分析來源及修課分析
 - `GET|PATCH|DELETE /api/transcripts/:id`：讀取、重新命名、設為分析來源或刪除成績單
@@ -200,7 +400,7 @@ npm run build
 npm run start
 ```
 
-目前 TypeScript、lint 與 production build 均可成功完成。
+目前 `npx tsc --noEmit` 與 `npm run build` 可成功完成。`npm run lint` 目前有 5 個錯誤（`app/transcripts/[id]/page.tsx` 使用 `<a>` 連到站內頁面，以及 `components/course-plan.tsx`、`components/course-roadmap.tsx` 的 React Compiler memoization 檢查）與 6 個警告。測試指令見[測試](#測試)。
 
 ## 本機 D1 初始化
 
@@ -217,17 +417,56 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 
 已有本機資料庫的同學，只需依順序執行尚未套用的 migration。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
 
+## AI 學習路徑（v1，政大）
+
+在「學習路徑」頁輸入學習目標（例如「我想做 app」），選擇幾學期內修完與每學期要給這條路徑的學分，系統會從政大課程中挑課並排進接下來的學期。原則是只在需要語意理解的地方用 LLM，先修、開課學期、學分上限都由程式計算。
+
+| 步驟 | 做法 | 程式 |
+| --- | --- | --- |
+| A. 拆解目標 | LLM 以 json_schema 輸出 2–6 項能力，每項含中英文搜尋關鍵字與 priority（1 核心、2 重要、3 延伸） | `skillPlanSchema`、`validateSkillPlan` |
+| B. 檢索候選 | 不呼叫 LLM。每個關鍵字用既有的 `recommendCourses` 檢索政大課程，依能力優先度與排名合併成最多 48 門候選，同名課只留一門；登入且有匯入成績時排除已修過的課 | `collectCandidates` |
+| C. 挑課 | LLM 只能從候選 id 中挑 6–12 門，回傳 skill、繁中 reason 與 order_reason、depends_on、alternatives、priority。伺服器端丟掉不在候選清單的 id，以及指向未被選中課程的 depends_on | `courseSelectionSchema`、`validateCourseSelection` |
+| D. 排學期 | 純函式：depends_on 加上課綱官方先修（課名比對）決定先後；依 offeredTerms 推測通常上／下學期開；從下一個學期開始依學分上限排進 N 學期。排不下時保留高優先度課（先修課會繼承需要它的課的優先度），其餘列入「延伸選修・超出學期數」並寫明原因 | `scheduleLearningPath` |
+
+- API：`POST /api/learning-path/ai`，body 為 `{ goal, questionnaire?, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
+- 前端：`components/ai-learning-path.tsx`。結果存在 localStorage（`course-compass-ai-learning-path`）。改學期數或學分上限時只在瀏覽器重跑 `scheduleLearningPath`，不會再呼叫 LLM。
+- 已修課程：從登入者目前分析來源的成績單（`readTranscriptLibrary`）取得，用 `getCourseTranscriptStatuses` 對應課號與課名。及格、抵免，以及研究所課程有成績的課會排除，大學部不及格的課仍可推薦。不同系開的同名平行課程也一併排除。未登入或沒有匯入成績時不排除任何課。
+- 開課學期推測：課程目錄與下學期開課快照只涵蓋部分下學期開課，只在上學期有紀錄不代表下學期不開，因此只有上學期紀錄、或上下學期都有紀錄的課都視為「開課學期不限」；只有下學期紀錄（或下學期紀錄至少是上學期的 4 倍）才視為「通常下學期開」；沒有紀錄則標為待確認並視為都可。
+- 下一個學期：8 月到隔年 1 月規劃下學期（例如 2026/12 → 115-2），2 到 7 月規劃下一學年上學期。
+- 學校：v1 只支援政大。成績匯入目前只支援政大，所以有成績的使用者一律以政大推薦；其他學校的請求會回 400。
+- 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM（約 9–10k 輸入 token）。兩個階段可以分別指定模型：`OPENAI_LEARNING_PATH_SKILLS_MODEL`（第一階段）與 `OPENAI_LEARNING_PATH_SELECT_MODEL`（第二階段），未設定時沿用 `OPENAI_LEARNING_PATH_MODEL`；推理模型可用 `OPENAI_LEARNING_PATH_SKILLS_REASONING`／`OPENAI_LEARNING_PATH_SELECT_REASONING` 設定強度，並會自動保留足夠的輸出 token 上限避免 JSON 被截斷（截斷時回 502 與 `AI_OUTPUT_INCOMPLETE`）。回應的 `usage.calls` 會列出每階段的模型、輸入／輸出 token、推理 token（若有回報）與耗時。所有階段共用同一個 `OPENAI_API_KEY`。
+- 排序理由：每門課除了 `reason`（為什麼適合這個目標）還有 `order_reason`（一句話說明在先後順序中的位置，著重依賴關係，不寫具體學期）。能力名稱一律使用繁體中文。
+- 可替換課程：功能相近的課分成一組，只有一門進入路徑，其餘放在它的 `alternatives`（每項含 `course_id` 與一句 `note`）。分組先由程式預先做（見「預先分組」），LLM 只補判斷模糊的部分。伺服器端驗證：主要課必須在候選清單內，alternatives 可以是同組的相近課，不能同時在路徑和替換清單、也不能出現在兩個組。
+- 預先分組（`lib/ai-learning-path-groups.ts`，不呼叫 LLM）：先正規化課名（去掉（一）（二）、概論、導論、入門、實習、基礎等字樣，全半形統一），只有課名相同或一個包含另一個（多出 3 字以內）的課才會互相比較，不同級數（（一）和（二））、實習和講授、初級和中級、大學部和研究所一律不比。比較時看課程目標的 TF-IDF 相似度（中文雙字詞＋英文詞）和課程主題標籤的重疊度：目標相似度夠高，或「課名相同且主題標籤重疊 ≥ 0.5」就歸為一組（取排名最前的當代表，其餘放進它的 alternatives）；課名相近但證據不足的標成「可能可替換」，連同課程目標一起交給 LLM 判斷。專題、研討、研究方法這類通用課名只在課程目標幾乎相同時才合併。實測發現真正可替換的入門課（程式設計、計算機程式設計、程式設計概論…）目標文字常是不同語言或不同程式語言，字面相似度只有 0.00–0.15，所以主題標籤是必要的輔助訊號。只有進入 LLM 的「分組代表」與「可能可替換」的課才附課程目標，其他候選只送 id、課名、學分、主題與截短的簡介，輸入 token 從約 17.5–19k 降到約 9k。
+- 已修課程與禁選名單：伺服器在 LLM 之前先建立禁選名單——學生修過的課，加上和修過的課「高信心等價」（上述分組判定為同組、且是直接配對）的候選，整個從候選集移除，LLM 不可能選到（`buildBanList`）。已修課程另外放在給 LLM 的「已修課程背景」區段（課名＋簡短目標，其餘只列課名），唯讀、不可選，用來讓它跳過已會的基礎。LLM 回答後伺服器再丟掉任何禁選或已修的 id（`dropBannedCourses`）。回應的 `skipped` 列出略過的課與對應的已修課，前端以一行說明顯示。
+- 程度判斷：步驟 A 會收到「學生背景」（已修課程與成績，以及選填問卷），每項能力多輸出 `current_level`（入門／有基礎／進階）與一句 `level_basis`。已修課程優先，問卷補足沒有紀錄的部分，沒有任何資料就是入門。關鍵字會對應目前程度的下一步；對「有基礎」或「進階」的能力，只被這些能力命中的入門／概論／基礎類候選課（`skipFoundationCandidates`，候選不足 8 門時不過濾）會被濾掉，步驟 C 也會被告知各能力的程度。前端在能力標籤旁顯示「目前：有基礎」與判斷依據。
+- 小問卷（選填、可收合）：4 題單選（相關領域經驗、數學／統計基礎、課程風格偏理論或實作、每學期課業負擔）加一行補充（80 字內），定義在 `lib/ai-learning-path-profile.ts`，前後端共用。答案隨請求的 `questionnaire` 送出，存在 localStorage（`course-compass-ai-learning-path-questionnaire`）。經驗與數學題給步驟 A 判斷程度，風格與負擔給步驟 C 當偏好。更改答案不會自動呼叫 AI，要按「重新產生」才套用，頁面會提示答案與目前路徑不同；有手動調整時重新產生照樣先確認。
+- 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
+- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、問卷與程度）。
+- 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
+
+## 個人檔案與帳號選單
+
+- 右上角的頭像（`components/account-menu.tsx`）：已登入時點開選單，有「我的檔案、上傳成績單、我的修課紀錄、登出」，各自連到 `/profile` 的對應分頁（`#account`、`#transcripts`、`#records`）；未登入時是「登入 / 註冊」按鈕，開啟原本的登入視窗（`components/auth-dialog.tsx`）。選單使用 Radix 的 DropdownMenu，支援鍵盤與觸控。頭像顯示修課紀錄中領先系所的吉祥物，並列時顯示第一個，沒有可用吉祥物時顯示名字縮寫。
+- `/profile`（`app/profile/page.tsx` 伺服端讀取使用者與成績單庫，`components/profile-view.tsx` 負責互動）有三個分頁：
+  - 帳號資訊：顯示名稱與 Email、登出。後端目前沒有修改帳號資料的 API，所以只讀。
+  - 成績單：開啟原本的上傳視窗（JSON 優先，OCR 備援），並列出所有成績單，可設為「使用中」（`PATCH /api/transcripts/:id`）、查看分析（`/transcripts/:id`）或刪除。AI 學習路徑與課程地圖讀取的是使用中的那份。
+  - 我的修課紀錄：上方是完整的成績單分析（吉祥物結果、系所修課分布、科目與對應系所），與 `/transcripts/:id` 共用 `components/transcript-result.tsx`；下方是使用中成績單依學期分組的修課紀錄，含學分、成績、狀態與每學期／總計的修習學分、實得學分、加權平均（`lib/profile-records.ts`）。舊連結 `#mascot` 會開啟這個分頁。
+  - 吉祥物只看修課紀錄的系所分布，不看本系：單一系所領先時顯示它的吉祥物；多個系所並列最多時，並列系所的吉祥物圖並排顯示（`profileMascots`）。
+  - 未登入時顯示登入提示。
+- 首頁只留一個小連結：學習路徑頁的「管理成績單」與 AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
+
 ## Current limitations
 
 - 語意推薦採中英文概念與別名規則加權檢索。索引隨課程 seed 更新，未收錄的概念使用文字比對。
 - 推薦分數與精選地圖部分內容仍為原型示範值。
-- 必修資料目前涵蓋清大資工 113–115 級、清大電機 114–115 級及政大資科 112–113 級的已核對系定必修。群修、通識、學分認定及待配對課程需檢查校方科目表。
+- 必修資料除了已核對的清大資工 113–115 級、清大電機 114–115 級及政大資科 112–113 級系定必修，另匯入 `data/nccu-undergraduate-curricula.json` 的政大各系學士班必修科目表（112–115 級）。群修、通識、學分認定及待配對課程需檢查校方科目表。
 - 逐學期修課順序依可配對的先修條件推算，實際開課學期、個別資格及衝堂仍須查校方資料。清大「未修過」限制、無法配對的條件及全學年先修會提示確認。
 - 清大仍有 481 門課在公開大綱索引中沒有可用的簡介文字，介面會保留校方查詢入口。
 - 收藏儲存在目前瀏覽器，跨裝置同步尚未提供。
 - Dcard 教師心得目前涵蓋政大部分課程，依可取得且能配對的公開來源逐步擴充。
 - 正式上線前仍需加入註冊／登入 rate limit、Email 驗證及忘記密碼流程。
-- 已有主題與 Dcard 評價資料測試，仍需擴充其他功能的測試。
+- 已有 `lib/` 領域邏輯與 Dcard 資料處理的單元測試，API route 與前端元件尚無自動化測試。
 - 課程 bootstrap API 上線前仍需加入管理權限限制。
 
 ## Roadmap

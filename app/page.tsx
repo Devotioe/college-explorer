@@ -12,17 +12,12 @@ import {
   GraduationCap,
   Heart,
   History,
-  AlertTriangle,
   ExternalLink,
   Languages,
-  LoaderCircle,
-  LogIn,
-  LogOut,
   Map as MapIcon,
   Network,
   Search,
   Save,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -31,14 +26,15 @@ import {
   Pencil,
   University,
   UploadCloud,
-  UserRound,
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { AccountMenu } from "../components/account-menu";
+import { AiLearningPath } from "../components/ai-learning-path";
+import { AuthDialog, type Account, type AuthPurpose } from "../components/auth-dialog";
 import { CourseComparison, type ComparisonSlots } from "../components/course-comparison";
 import { CoursePlan, CoursePlanPicker } from "../components/course-plan";
 import { CourseSemesterPlan, DepartmentCoursePlan } from "../components/course-roadmap";
-import { TranscriptDialog } from "../components/transcript-dialog";
 import { useCourseCatalogBootstrap, useCourseDiscovery, useFullCourseCatalog, type DiscoveryRequest } from "../hooks/use-course-catalog";
 import type { CourseListItem } from "../lib/course-list-item";
 import { buildCourseMapBranches, buildCourseMapContinuations, getCourseRequirementNotes, type CourseMapBranch, type CourseMapContinuation } from "../lib/course-map";
@@ -47,14 +43,15 @@ import { describeMeetings, parsePlanMeetings, planSectionFromOffering, readPlanE
 import { courseSearchSubject } from "../lib/course-search-query.mjs";
 import { normalizeNccuCourseCode } from "../lib/nccu-course-code.mjs";
 import type { NccuOffering } from "../lib/nccu-offerings";
-import { mascotIconPath, normalizeNccuDepartment, type NccuStudyProfile } from "../lib/nccu-study-profile";
+import { normalizeNccuDepartment } from "../lib/nccu-study-profile";
+import { profileHref } from "../lib/profile-records";
+import { primaryMascot } from "../lib/nccu-study-profile";
 import { filterTeacherReviewsByYear, getReviewAcademicYears, unknownReviewAcademicYear } from "../lib/review-academic-years";
 import type { ReviewDetails, TeacherReviewGroup } from "../lib/student-reviews";
 import { initialTheme, readStoredTheme, type Theme } from "../lib/theme";
 import type { TranscriptLibrary } from "../lib/transcript-review";
 
 type School = "NTHU" | "NCCU";
-type Account = { id: string; email: string; displayName: string };
 type Course = {
   id: string;
   school: School;
@@ -340,8 +337,7 @@ export default function Home() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [account, setAccount] = useState<Account | null>(null);
-  const [authPurpose, setAuthPurpose] = useState<"transcript" | "map" | null>(null);
-  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [authPurpose, setAuthPurpose] = useState<AuthPurpose | null>(null);
   const [mapName, setMapName] = useState("我的學習路徑");
   const [courseDetailsOpen, setCourseDetailsOpen] = useState<Course | null>(null);
   const [transcriptState, setTranscriptState] = useState<{ accountId: string; library?: TranscriptLibrary; error?: string }>();
@@ -474,13 +470,13 @@ export default function Home() {
     [view, selected, catalogCourses],
   );
   const studyProfile = transcriptLibrary?.profile ?? null;
-  const departmentMascot = studyProfile?.departmentMascot;
   const openCourse = (course: Course) => {
     setSelected(course);
     setCourseDetailsOpen(course);
   };
+  // Uploading and managing transcripts lives on the profile page; signed-out visitors log in first.
   const openTranscriptFlow = () => {
-    if (account) setTranscriptOpen(true);
+    if (account) window.location.assign(profileHref("transcripts"));
     else setAuthPurpose("transcript");
   };
 
@@ -490,7 +486,6 @@ export default function Home() {
     setAccount(null);
     setTranscriptState(undefined);
     setMapName("我的學習路徑");
-    setTranscriptOpen(false);
   };
 
   return (
@@ -510,18 +505,7 @@ export default function Home() {
           <button aria-label={theme === "light" ? "切換暗夜主題" : "切換亮色主題"} className="theme-toggle" onClick={toggleTheme}>
             {theme === "light" ? <Moon size={17} /> : <Sun size={17} />}<span className="hidden lg:inline">{theme === "light" ? "暗夜" : "亮色"}</span>
           </button>
-          {account ? <>
-            {view !== "map" && <button className="account-upload-button" aria-label="上傳成績單" onClick={openTranscriptFlow}><UploadCloud size={16} /><span className="hidden lg:inline">上傳成績單</span></button>}
-            <div className="account-chip">
-              <span className="account-avatar">
-                {departmentMascot
-                  ? <img src={mascotIconPath(departmentMascot.symbol)} alt={departmentMascot.label} title={departmentMascot.label} width={20} height={20} />
-                  : <UserRound size={14} />}
-              </span>
-              <span className="hidden max-w-28 truncate xl:block">{account.displayName}</span>
-              <button aria-label="登出" title="登出" onClick={logout}><LogOut size={14} /></button>
-            </div>
-          </> : <button className="account-login-button" onClick={() => setAuthPurpose("transcript")}><LogIn size={16} /><span>登入 / 註冊</span></button>}
+          <AccountMenu account={account} mascot={primaryMascot(studyProfile)} onLogin={() => setAuthPurpose("login")} onLogout={logout} />
         </div>
       </header>
 
@@ -616,6 +600,8 @@ export default function Home() {
             openDetails={setCourseDetailsOpen} chooseTarget={() => setView("discover")} openTranscript={openTranscriptFlow}
             activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
             changeComparison={(slot, course) => setComparison((current) => slot === 0 ? [course, current[1]] : [current[0], course])} />
+          <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
+            openTranscript={openTranscriptFlow} openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />
           <CourseSemesterPlan target={selected} catalog={catalogCourses} completedRows={transcriptCourses}
             show={mapBranches.some(({ relation }) => relation === "official")} openDetails={setCourseDetailsOpen} />
           <DepartmentCoursePlan key={`department-${account?.id ?? "guest"}`} catalog={catalogCourses} completedRows={transcriptCourses}
@@ -624,17 +610,13 @@ export default function Home() {
           <RecommendationMap key={account?.id ?? "guest"} selected={selected} setSelected={setSelected} compare={compare}
             catalog={catalogCourses} branches={mapBranches} mapName={mapName} setMapName={setMapName}
             openSignIn={() => setAuthPurpose("map")} restoreComparison={setComparison} />
-          <StudyProfilePanel profile={studyProfile} />
         </>}
       </div>
       {authPurpose && <AuthDialog purpose={authPurpose} close={() => setAuthPurpose(null)} onAuthenticated={(user) => {
         setAccount(user);
         setAuthPurpose(null);
-        if (authPurpose === "transcript") setTranscriptOpen(true);
+        if (authPurpose === "transcript") window.location.assign(profileHref("transcripts"));
       }} />}
-      {transcriptOpen && account && <TranscriptDialog displayName={account.displayName} close={() => setTranscriptOpen(false)}
-        library={transcriptLibrary} libraryError={currentTranscriptState?.error}
-        onLibraryChange={(library) => setTranscriptState({ accountId: account.id, library })} />}
       {courseDetailsOpen && <CourseDetailsModal key={courseDetailsOpen.id} course={courseDetailsOpen}
         favorite={<FavoriteButton course={courseDetailsOpen} saved={saved.includes(courseDetailsOpen.id)} disabled={!storedFavorites} toggle={toggleFavorite} />}
         planEntries={planEntries} addToPlan={storePlanEntry}
@@ -668,44 +650,6 @@ function CoursePagination({ page, totalPages, onChange }: { page: number; totalP
     </button>
     <span className="ml-1 text-xs text-muted-foreground">第 {page} / {totalPages} 頁</span>
   </nav>;
-}
-
-function AuthDialog({ close, onAuthenticated, purpose }: {
-  close: () => void; onAuthenticated: (user: Account) => void; purpose: "transcript" | "map";
-}) {
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [password, setPassword] = useState("");
-  const [status, setStatus] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setSubmitting(true); setStatus("");
-    try {
-      const response = await fetch(`/api/auth/${mode}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ email, password, displayName }) });
-      const data = await response.json() as { user?: Account; error?: string };
-      if (!response.ok || !data.user) throw new Error(data.error ?? "操作失敗");
-      onAuthenticated(data.user);
-    } catch (error) { setStatus(error instanceof Error ? error.message : "操作失敗"); }
-    finally { setSubmitting(false); }
-  };
-  return <div className="modal-backdrop" onMouseDown={close}><div className="auth-dialog" onMouseDown={(event) => event.stopPropagation()}>
-    <button className="modal-close" aria-label="關閉" onClick={close}><X size={17} /></button>
-    <div className="auth-brand"><span><ShieldCheck size={22} /></span><div><p>Course Compass</p><h2>{mode === "login" ? "歡迎回來" : "建立你的 Course Compass 帳號"}</h2></div></div>
-    <p className="auth-description">{purpose === "map"
-      ? "使用 Course Compass 帳號登入後，就能儲存和查看學習路徑。"
-      : "登入後才能上傳成績單。原始檔只用於辨識，不會存進資料庫。"}</p>
-    <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>登入</button><button className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>註冊</button></div>
-    <form className="auth-form" onSubmit={submit}>
-      {mode === "register" && <label><span>顯示名稱</span><input value={displayName} onChange={(event) => setDisplayName(event.target.value)} maxLength={40} required placeholder="例如：小政" /></label>}
-      <label><span>Email</span><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required autoComplete="email" placeholder="name@example.com" /></label>
-      <label><span>密碼</span><input type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} maxLength={128} required autoComplete={mode === "login" ? "current-password" : "new-password"} placeholder="至少 8 個字元" /></label>
-      {status && <p className="form-error"><AlertTriangle size={14} />{status}</p>}
-      <button className="primary-action" disabled={submitting}>{submitting && <LoaderCircle className="animate-spin" size={16} />}{mode === "login" ? "登入並繼續" : "註冊並繼續"}</button>
-    </form>
-    <p className="privacy-note"><ShieldCheck size={13} />網站只儲存加鹽後的密碼雜湊。</p>
-  </div></div>;
 }
 
 type CourseApiDetail = {
@@ -989,9 +933,9 @@ function LearningPathHero({ selected, branches, continuations, setSelected, open
   const requirementNotes = getCourseRequirementNotes(selected);
   return <section className="learning-hero rounded-b-[36px] px-5 py-6 sm:px-8 lg:px-10">
     <div className="mb-4 flex flex-wrap items-center gap-2">
-      <button type="button" className="primary-action" onClick={openTranscript}>
-        <UploadCloud size={17} aria-hidden="true" />{signedIn ? "管理成績單" : "上傳成績單"}
-      </button>
+      {signedIn
+        ? <a className="primary-action" href={profileHref("transcripts")}><UploadCloud size={17} aria-hidden="true" />管理成績單</a>
+        : <button type="button" className="primary-action" onClick={openTranscript}><UploadCloud size={17} aria-hidden="true" />上傳成績單</button>}
       {activeFileName && <div className="transcript-source-badge" role="status"><Check size={14} aria-hidden="true" />
         <span>分析來源</span><strong title={activeFileName}>{activeFileName}</strong>
       </div>}
@@ -1044,46 +988,6 @@ function LearningPathHero({ selected, branches, continuations, setSelected, open
           branch={branch} targetSchool={selected.school} setSelected={setSelected} openDetails={openDetails} />)}
       </div>
     </details>}
-  </section>;
-}
-
-function StudyProfilePanel({ profile }: { profile: NccuStudyProfile | null }) {
-  const mascot = profile?.departmentMascot;
-  const titles = profile?.titles.filter((title) => title !== mascot?.label) ?? [];
-  const departments = profile?.departments ?? [];
-
-  function counts(entries: { name: string; count: number }[]) {
-    return entries.length ? <dl>
-      {entries.map(({ name, count }) => <div key={name}><dt>{name}</dt><dd>{count} 門</dd></div>)}
-    </dl> : <p>尚無可分類的課程。</p>;
-  }
-  return <section className="study-profile" aria-labelledby="study-profile-title">
-    <header>
-      <div>
-        <h2 id="study-profile-title">政大修課分布</h2>
-        <p>{profile?.countedCount ? `共 ${profile.countedCount} 門課，${profile.unclassifiedCount} 門尚未分類。同一門課只計一次。` : "儲存政大成績單後，就能查看各學院和系所修了幾門課。"}</p>
-      </div>
-    </header>
-    {!!profile?.countedCount && <>
-      {mascot ? <section className="study-profile-mascot" aria-labelledby="study-mascot-title">
-        <span className="study-profile-mascot-icon"><img src={mascotIconPath(mascot.symbol)} alt="" width={36} height={36} /></span>
-        <div>
-          <h3 id="study-mascot-title">修課吉祥物</h3>
-          <strong>{mascot.label}</strong>
-          <p>{mascot.name}修課最多，共 {mascot.count} 門。</p>
-          <a className="study-profile-mascot-credit" href="/mascot-icons/NOTICE.txt">圖示來源與授權</a>
-        </div>
-      </section> : departments.length > 1 && departments[0].count === departments[1].count && <p className="study-profile-mascot-tie">
-        {departments.filter(({ count }) => count === departments[0].count).map(({ name }) => name).join("、")}並列最多。吉祥物會在單一系所領先時顯示。
-      </p>}
-      {titles.length > 0 && <div className="study-profile-titles" aria-label="修課稱號">
-        {titles.map((title) => <span key={title}><GraduationCap size={16} />{title}</span>)}
-      </div>}
-      <div className="study-profile-counts">
-        <section><h3>依學院</h3>{counts(profile.colleges)}</section>
-        <section><h3>依系所</h3>{counts(profile.departments)}</section>
-      </div>
-    </>}
   </section>;
 }
 
