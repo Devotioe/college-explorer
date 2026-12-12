@@ -155,6 +155,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `POST /api/semantic-search` | 自然語言概念檢索，回傳命中來源片段 | `data/course-seed.json` |
 | `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
 | `GET\|POST /api/maps`、`PATCH\|DELETE /api/maps/:id` | 個人推薦地圖 | D1 |
+| `POST /api/learning-path/ai` | AI 學習路徑：拆解目標、檢索候選課、挑課並排學期（登入時排除已修課） | OpenAI + `data/course-seed.json` + D1 成績單 |
 | `POST /api/ocr/transcript` | 成績單方向判斷與課程欄位 OCR（需登入） | OpenAI + 政大課程目錄 |
 | `POST /api/ocr/transcript/course-titles` | 以政大課程目錄校正 OCR 課名（需登入） | 政大課程目錄 |
 | `GET\|POST /api/transcripts` | 列出及保存使用者確認後的成績單課程（需登入） | D1 |
@@ -225,9 +226,10 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | --- | --- |
 | `OPENAI_API_KEY` | 成績單 OCR 呼叫 OpenAI 的金鑰。本機放在根目錄 `.dev.vars`，部署時設為 Worker Secret |
 | `OPENAI_OCR_MODEL` | 選填，指定 OCR 模型，預設 `gpt-4.1` |
+| `OPENAI_LEARNING_PATH_MODEL` | 選填，指定 AI 學習路徑模型，預設 `gpt-4.1-mini`（同樣使用 `OPENAI_API_KEY`） |
 | `COURSE_COMPASS_PYTHON` | 選填，本機 OCR 前處理使用的 Python 路徑；未設定時 macOS／Linux 使用 `python3` |
 
-`.dev.vars` 與 `.env*` 已列入 `.gitignore`。Worker 可用的 binding 與變數型別定義在 `cloudflare-env.d.ts`（`DB`、`BUCKET`、`OPENAI_API_KEY`、`OPENAI_OCR_MODEL`）。
+`.dev.vars` 與 `.env*` 已列入 `.gitignore`。Worker 可用的 binding 與變數型別定義在 `cloudflare-env.d.ts`（`DB`、`BUCKET`、`OPENAI_API_KEY`、`OPENAI_OCR_MODEL`、`OPENAI_LEARNING_PATH_MODEL`）。
 
 ### 測試
 
@@ -412,18 +414,26 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 
 已有本機資料庫的同學，只需依順序執行尚未套用的 migration。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
 
-## AI 推薦課程功能的接入點
+## AI 學習路徑（v1，政大）
 
-目前系統沒有呼叫 LLM 的推薦功能。現有「推薦」是規則式的：`lib/course-recommendations.ts` 做概念比對搜尋，`lib/course-map.ts` 依先修與主題產生學習路徑。以下是依現有程式碼整理的接入位置，供之後實作 AI 推薦課程時參考：
+在「學習路徑」頁輸入學習目標（例如「我想做 app」），選擇幾學期內修完與每學期要給這條路徑的學分，系統會從政大課程中挑課並排進接下來的學期。原則是只在需要語意理解的地方用 LLM，先修、開課學期、學分上限都由程式計算。
 
-- **LLM 呼叫方式**：`app/api/ocr/transcript/route.ts` 的 `requestOcr` 已示範在 Worker 內用 `env.OPENAI_API_KEY` 直接 `fetch` OpenAI Responses API，並使用 `json_schema` 結構化輸出。新的 AI 推薦 API 可以沿用同樣的呼叫方式與金鑰設定。
-- **新增 API route**：在 `app/api/` 下新增路由（例如 `app/api/.../route.ts`），與現有 API 一樣在 Worker 中執行。
-- **使用者修課紀錄**：`GET /api/transcripts?summary=1` 會回傳目前分析來源的成績單課程列（`activeTranscript.rows`，含學期、課名、課號、成績）與修課分析 `profile`（`NccuStudyProfile`）。首頁已在登入後載入這份資料（`transcriptLibrary`）。伺服器端可用 `lib/transcript-library.ts` 的 `readTranscriptLibrary`、`readTranscriptRows`，搭配 `lib/password-auth.ts` 的 `getCurrentPasswordUser` 取得登入者資料。
-- **候選課程與課程內容**：`data/course-seed.json`（課名、簡介、目標、主題、先修）、`data/course-continuations.json`、`data/nccu-offerings.json`、`lib/curricula.ts` 的必修資料，以及 D1 的 `courses` 資料表，都可以作為推薦依據或用來驗證 AI 回傳的課程 ID。
-- **候選課程檢索**：`lib/course-recommendations.ts` 的 `indexRecommendationCourses` / `recommendCourses` 可先用規則篩出候選課程，再交給模型排序或說明。
-- **前端顯示**：`app/page.tsx` 的 `view` 狀態與導覽列（探索、學習路徑、收藏、課表）、學習路徑頁的 `StudyProfilePanel`，以及課程詳情 `CourseDetailsModal`，都是可以放置推薦入口或結果的位置。推薦結果可沿用 `CourseListItem` 與課程詳情的開啟方式（`openCourse`）。
-- **保存結果**：若要保存推薦結果，可參考 `recommendation_maps` 的做法（`payload` 存 JSON 字串）與 `app/api/maps` 的擁有者判斷。新增資料表時用 `npm run db:generate` 產生 migration。
-- **測試**：在 `tests/` 新增 `*.test.mjs`，以 `node --experimental-strip-types --test` 執行。
+| 步驟 | 做法 | 程式 |
+| --- | --- | --- |
+| A. 拆解目標 | LLM 以 json_schema 輸出 2–6 項能力，每項含中英文搜尋關鍵字與 priority（1 核心、2 重要、3 延伸） | `skillPlanSchema`、`validateSkillPlan` |
+| B. 檢索候選 | 不呼叫 LLM。每個關鍵字用既有的 `recommendCourses` 檢索政大課程，依能力優先度與排名合併成最多 48 門候選，同名課只留一門；登入且有匯入成績時排除已修過的課 | `collectCandidates` |
+| C. 挑課 | LLM 只能從候選 id 中挑 6–16 門，回傳 skill、繁中 reason、depends_on、priority。伺服器端丟掉不在候選清單的 id，以及指向未被選中課程的 depends_on | `courseSelectionSchema`、`validateCourseSelection` |
+| D. 排學期 | 純函式：depends_on 加上課綱官方先修（課名比對）決定先後；依 offeredTerms 推測通常上／下學期開；從下一個學期開始依學分上限排進 N 學期。排不下時保留高優先度課（先修課會繼承需要它的課的優先度），其餘列入「延伸選修・超出學期數」並寫明原因 | `scheduleLearningPath` |
+
+- API：`POST /api/learning-path/ai`，body 為 `{ goal, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
+- 前端：`components/ai-learning-path.tsx`。結果存在 localStorage（`course-compass-ai-learning-path`）。改學期數或學分上限時只在瀏覽器重跑 `scheduleLearningPath`，不會再呼叫 LLM。
+- 已修課程：從登入者目前分析來源的成績單（`readTranscriptLibrary`）取得，用 `getCourseTranscriptStatuses` 對應課號與課名。及格、抵免，以及研究所課程有成績的課會排除，大學部不及格的課仍可推薦。不同系開的同名平行課程也一併排除。未登入或沒有匯入成績時不排除任何課。
+- 開課學期推測：歷年紀錄只有上學期就是「通常上學期開」，只有下學期就是「通常下學期開」，兩者都有則視為都可（某一邊少於另一邊四分之一時視為只開另一邊）；沒有紀錄則標為待確認並視為都可。
+- 下一個學期：8 月到隔年 1 月規劃下學期（例如 2026/12 → 115-2），2 到 7 月規劃下一學年上學期。
+- 學校：v1 只支援政大。成績匯入目前只支援政大，所以有成績的使用者一律以政大推薦；其他學校的請求會回 400。
+- 環境變數：`OPENAI_API_KEY`（必填，未設定時回 503 與 `AI_NOT_CONFIGURED`）、`OPENAI_LEARNING_PATH_MODEL`（選填，預設 `gpt-4.1-mini`）。每次產生呼叫兩次 LLM。
+- 測試：`tests/ai-learning-path.test.mjs`（驗證、檢索、排課）。
+- 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
 
 ## Current limitations
 

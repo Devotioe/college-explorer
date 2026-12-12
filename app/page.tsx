@@ -35,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { AiLearningPath } from "../components/ai-learning-path";
 import { CourseComparison, type ComparisonSlots } from "../components/course-comparison";
 import { CoursePlan, CoursePlanPicker } from "../components/course-plan";
 import { CourseSemesterPlan, DepartmentCoursePlan } from "../components/course-roadmap";
@@ -616,6 +617,8 @@ export default function Home() {
             openDetails={setCourseDetailsOpen} chooseTarget={() => setView("discover")} openTranscript={openTranscriptFlow}
             activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
             changeComparison={(slot, course) => setComparison((current) => slot === 0 ? [course, current[1]] : [current[0], course])} />
+          <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
+            openTranscript={openTranscriptFlow} openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />
           <CourseSemesterPlan target={selected} catalog={catalogCourses} completedRows={transcriptCourses}
             show={mapBranches.some(({ relation }) => relation === "official")} openDetails={setCourseDetailsOpen} />
           <DepartmentCoursePlan key={`department-${account?.id ?? "guest"}`} catalog={catalogCourses} completedRows={transcriptCourses}
