@@ -28,7 +28,7 @@ import {
   UploadCloud,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { AccountMenu } from "../components/account-menu";
 import { AiLearningPath } from "../components/ai-learning-path";
 import { AuthDialog, type Account, type AuthPurpose } from "../components/auth-dialog";
@@ -321,6 +321,10 @@ function PlanButton({ course, planned, disabled, open }: { course: Course; plann
 
 export default function Home() {
   const [view, setView] = useState<"discover" | "map" | "favorites" | "plan">("discover");
+  // 探索 has two modes: the course list and the course map (target course, prerequisites, department plan).
+  // The 學習路徑 view ("map") is the AI path and the saved paths only.
+  const [exploreMode, setExploreMode] = useState<"list" | "map">("list");
+  const [initialMapId, setInitialMapId] = useState<string | null>(null);
   const [discovery, setDiscovery] = useState(initialDiscovery);
   const { query, school, level, language, pageSize } = discovery;
   const [columns, setColumns] = useState<1 | 2 | 3>(2);
@@ -337,8 +341,10 @@ export default function Home() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [account, setAccount] = useState<Account | null>(null);
+  // false until /api/auth/me answered, so views that read the account (the AI path draft) do not start as a guest.
+  const [accountReady, setAccountReady] = useState(false);
   const [authPurpose, setAuthPurpose] = useState<AuthPurpose | null>(null);
-  const [mapName, setMapName] = useState("我的學習路徑");
+  const [mapName, setMapName] = useState("我的課程地圖");
   const [courseDetailsOpen, setCourseDetailsOpen] = useState<Course | null>(null);
   const [transcriptState, setTranscriptState] = useState<{ accountId: string; library?: TranscriptLibrary; error?: string }>();
   const accountId = account?.id;
@@ -348,7 +354,7 @@ export default function Home() {
   const transcriptCourses = activeTranscript?.rows;
   const bootstrap = useCourseCatalogBootstrap();
   const catalog = useFullCourseCatalog(bootstrap.ready && (
-    view === "map" || (view === "favorites" && saved.length > 0) || (view === "plan" && Boolean(planEntries?.length))
+    view === "map" || (view === "discover" && exploreMode === "map") || (view === "favorites" && saved.length > 0) || (view === "plan" && Boolean(planEntries?.length))
   ));
   const discoverResult = useCourseDiscovery(bootstrap.ready && view === "discover", discovery);
   const catalogCourses = useMemo(() => (catalog?.courses ?? []).map(apiCourseToCourse), [catalog?.courses]);
@@ -372,6 +378,12 @@ export default function Home() {
       setTheme(readStoredTheme(localStorage));
       const params = new URLSearchParams(window.location.search);
       if (params.get("view") === "map" || params.has("path")) setView("map");
+      // "/?mode=map" opens the course map inside 探索; "/?map=<id>" also loads one of the saved course maps.
+      if (params.get("mode") === "map" || params.has("map")) {
+        setView("discover");
+        setExploreMode("map");
+        setInitialMapId(params.get("map"));
+      }
     });
   }, []);
 
@@ -410,7 +422,7 @@ export default function Home() {
 
   useEffect(() => {
     let active = true;
-    void fetch("/api/auth/me").then(async (response) => await response.json() as { user: Account | null }).then((data) => { if (active) setAccount(data.user); }).catch(() => { if (active) setAccount(null); });
+    void fetch("/api/auth/me").then(async (response) => await response.json() as { user: Account | null }).then((data) => { if (active) { setAccount(data.user); setAccountReady(true); } }).catch(() => { if (active) { setAccount(null); setAccountReady(true); } });
     return () => { active = false; };
   }, []);
 
@@ -462,13 +474,14 @@ export default function Home() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const mapActive = view === "discover" && exploreMode === "map";
   const mapBranches = useMemo(
-    () => view === "map" ? buildCourseMapBranches(selected, catalogCourses, transcriptCourses ?? [], sharedDomains) : [],
-    [view, selected, catalogCourses, transcriptCourses],
+    () => mapActive ? buildCourseMapBranches(selected, catalogCourses, transcriptCourses ?? [], sharedDomains) : [],
+    [mapActive, selected, catalogCourses, transcriptCourses],
   );
   const mapContinuations = useMemo(
-    () => view === "map" ? buildCourseMapContinuations(selected, catalogCourses, selected.continuationSuggestions) : [],
-    [view, selected, catalogCourses],
+    () => mapActive ? buildCourseMapContinuations(selected, catalogCourses, selected.continuationSuggestions) : [],
+    [mapActive, selected, catalogCourses],
   );
   const studyProfile = transcriptLibrary?.profile ?? null;
   const openCourse = (course: Course) => {
@@ -486,7 +499,7 @@ export default function Home() {
     await fetch("/api/auth/logout", { method: "POST" });
     setAccount(null);
     setTranscriptState(undefined);
-    setMapName("我的學習路徑");
+    setMapName("我的課程地圖");
   };
 
   return (
@@ -511,7 +524,7 @@ export default function Home() {
       </header>
 
       <div className="mx-auto max-w-[1500px] px-4 pb-24 sm:px-6 lg:px-8">
-        {view === "discover" ? <section className="hero-grid relative overflow-hidden rounded-b-[36px] px-5 py-8 text-white sm:px-8 sm:py-10 lg:px-12">
+        {view === "discover" && exploreMode === "list" ? <section className="hero-grid relative overflow-hidden rounded-b-[36px] px-5 py-8 text-white sm:px-8 sm:py-10 lg:px-12">
           <div className="relative z-10 max-w-3xl">
             <form onSubmit={submitSearch} className="hero-search flex max-w-3xl items-center gap-2 rounded-2xl p-2 shadow-[0_24px_60px_rgba(0,0,0,.22)]">
               <Search className="ml-2 shrink-0 text-[#6d7773]" size={20} />
@@ -531,13 +544,38 @@ export default function Home() {
           <div className="hero-orbit hidden lg:block" aria-hidden="true"><span className="orbit-ring orbit-one" /><span className="orbit-ring orbit-two" /><span className="orbit-dot dot-one" /><span className="orbit-dot dot-two" /><span className="orbit-dot dot-three" /><span className="orbit-center"><Sparkles size={24} /></span></div>
         </section> : null}
 
+        {view === "discover" && <div className={`${exploreMode === "map" ? "mt-5" : "mt-6"} flex flex-wrap items-center gap-2`} role="group" aria-label="探索方式">
+          <button type="button" className={`nav-pill ${exploreMode === "list" ? "nav-pill-active" : ""}`} aria-pressed={exploreMode === "list"} onClick={() => setExploreMode("list")}><Compass size={15} /> 課程列表</button>
+          <button type="button" className={`nav-pill ${exploreMode === "map" ? "nav-pill-active" : ""}`} aria-pressed={exploreMode === "map"} onClick={() => setExploreMode("map")}><MapIcon size={15} /> 課程地圖</button>
+          {exploreMode === "map" && <span className="text-xs text-muted-foreground">選一門目標課，查看官方先修、後續課程與你的修課狀態。</span>}
+        </div>}
+
         <div className="mt-5 flex sm:hidden"><button className={`mobile-tab ${view === "discover" ? "mobile-tab-active" : ""}`} onClick={() => setView("discover")}><Compass size={16} />探索</button><button className={`mobile-tab ${view === "map" ? "mobile-tab-active" : ""}`} onClick={() => setView("map")}><MapIcon size={16} />學習路徑</button><button className={`mobile-tab ${view === "favorites" ? "mobile-tab-active" : ""}`} onClick={() => setView("favorites")}><Heart size={16} />收藏{saved.length > 0 && ` ${saved.length}`}</button><button className={`mobile-tab ${view === "plan" ? "mobile-tab-active" : ""}`} onClick={() => setView("plan")}><CalendarDays size={16} />課表</button></div>
 
         {view === "plan" ? <>
           {Boolean(planEntries?.length) && catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
           <CoursePlan entries={planEntries ?? []} term={planTerm} setTerm={setPlanTerm} explore={() => setView("discover")}
             canEdit={(id) => courseById.has(id)} edit={(id) => setPlanCourse(courseById.get(id) ?? null)} remove={removePlanEntry} storageError={planStorageError} />
-        </> : view !== "map" ? (
+        </> : view === "map" ? <>
+          {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
+          {accountReady && <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
+            openTranscript={openTranscriptFlow} openSignIn={() => setAuthPurpose("map")}
+            openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />}
+        </> : mapActive ? <>
+          {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
+          <LearningPathHero selected={selected} branches={mapBranches} continuations={mapContinuations} setSelected={setSelected}
+            openDetails={setCourseDetailsOpen} chooseTarget={() => setExploreMode("list")} openTranscript={openTranscriptFlow}
+            activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
+            changeComparison={(slot, course) => setComparison((current) => slot === 0 ? [course, current[1]] : [current[0], course])} />
+          <CourseSemesterPlan target={selected} catalog={catalogCourses} completedRows={transcriptCourses}
+            show={mapBranches.some(({ relation }) => relation === "official")} openDetails={setCourseDetailsOpen} />
+          <DepartmentCoursePlan key={`department-${account?.id ?? "guest"}`} catalog={catalogCourses} completedRows={transcriptCourses}
+            homeDepartment={normalizeNccuDepartment(activeTranscript?.homeDepartment ?? "")}
+            admissionYear={activeTranscript?.admissionYear} openDetails={setCourseDetailsOpen} />
+          <RecommendationMap key={account?.id ?? "guest"} selected={selected} setSelected={setSelected} compare={compare}
+            catalog={catalogCourses} branches={mapBranches} mapName={mapName} setMapName={setMapName}
+            openSignIn={() => setAuthPurpose("map")} restoreComparison={setComparison} initialMapId={initialMapId} />
+        </> : (
           <section className={`mt-7 grid gap-6 ${view === "discover" ? "xl:grid-cols-[260px_minmax(0,1fr)]" : ""}`}>
             {view === "discover" && <aside className={`${filtersOpen ? "block" : "hidden"} xl:block`}>
               <div className="sticky top-24 rounded-3xl border border-black/8 bg-white/80 p-5 shadow-sm">
@@ -595,24 +633,7 @@ export default function Home() {
               {view === "favorites" && visibleCourses.length === 0 && <div className="rounded-3xl border border-dashed border-black/15 bg-white/50 px-6 py-16 text-center"><Heart className="mx-auto text-[#9aa29f]" /><h2 className="mt-3 font-bold">{!storedFavorites ? "正在讀取收藏" : !saved.length ? "還沒有收藏的課程" : catalogStatus || "收藏的課程目前未列在課程目錄中"}</h2><button className="mt-4 text-sm font-bold text-[#d65f43]" onClick={() => setView("discover")}>探索課程</button></div>}
             </div>
           </section>
-        ) : <>
-          {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
-          <LearningPathHero selected={selected} branches={mapBranches} continuations={mapContinuations} setSelected={setSelected}
-            openDetails={setCourseDetailsOpen} chooseTarget={() => setView("discover")} openTranscript={openTranscriptFlow}
-            activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
-            changeComparison={(slot, course) => setComparison((current) => slot === 0 ? [course, current[1]] : [current[0], course])} />
-          <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
-            openTranscript={openTranscriptFlow} openSignIn={() => setAuthPurpose("map")}
-            openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />
-          <CourseSemesterPlan target={selected} catalog={catalogCourses} completedRows={transcriptCourses}
-            show={mapBranches.some(({ relation }) => relation === "official")} openDetails={setCourseDetailsOpen} />
-          <DepartmentCoursePlan key={`department-${account?.id ?? "guest"}`} catalog={catalogCourses} completedRows={transcriptCourses}
-            homeDepartment={normalizeNccuDepartment(activeTranscript?.homeDepartment ?? "")}
-            admissionYear={activeTranscript?.admissionYear} openDetails={setCourseDetailsOpen} />
-          <RecommendationMap key={account?.id ?? "guest"} selected={selected} setSelected={setSelected} compare={compare}
-            catalog={catalogCourses} branches={mapBranches} mapName={mapName} setMapName={setMapName}
-            openSignIn={() => setAuthPurpose("map")} restoreComparison={setComparison} />
-        </>}
+        )}
       </div>
       {authPurpose && <AuthDialog purpose={authPurpose} close={() => setAuthPurpose(null)} onAuthenticated={(user) => {
         setAccount(user);
@@ -624,7 +645,7 @@ export default function Home() {
         planEntries={planEntries} addToPlan={storePlanEntry}
         openPlanPicker={(course) => { setCourseDetailsOpen(null); setPlanCourse(course); }}
         showPlan={(term) => { setCourseDetailsOpen(null); setPlanTerm(term); setView("plan"); }}
-        showMap={() => { setSelected(courseDetailsOpen); setCourseDetailsOpen(null); setView("map"); }}
+        showMap={() => { setSelected(courseDetailsOpen); setCourseDetailsOpen(null); setView("discover"); setExploreMode("map"); }}
         requestedCode={view === "discover" ? normalizeNccuCourseCode(courseSearchSubject(query)) : ""} close={() => setCourseDetailsOpen(null)} />}
       {planCourse && <CoursePlanPicker key={planCourse.id} course={planCourse} entries={planEntries ?? []} preferredTerm={planTerm}
         close={() => setPlanCourse(null)} save={savePlanEntry} />}
@@ -993,10 +1014,10 @@ function LearningPathHero({ selected, branches, continuations, setSelected, open
   </section>;
 }
 
-function RecommendationMap({ selected, setSelected, compare, catalog, branches, mapName, setMapName, openSignIn, restoreComparison }: {
+function RecommendationMap({ selected, setSelected, compare, catalog, branches, mapName, setMapName, openSignIn, restoreComparison, initialMapId }: {
   selected: Course; setSelected: (course: Course) => void; compare: ComparisonSlots<Course>; catalog: Course[]; branches: CourseMapBranch<Course>[];
   mapName: string; setMapName: (name: string) => void; openSignIn: () => void;
-  restoreComparison: (courses: ComparisonSlots<Course>) => void;
+  restoreComparison: (courses: ComparisonSlots<Course>) => void; initialMapId: string | null;
 }) {
   type SavedMap = { id: string; name: string; payload: string; createdAt: string; updatedAt: string };
   const [savedMaps, setSavedMaps] = useState<SavedMap[]>([]);
@@ -1015,7 +1036,7 @@ function RecommendationMap({ selected, setSelected, compare, catalog, branches, 
       if (response.status === 401) {
         setSavedMaps([]);
         setNeedsSignIn(true);
-        setMapStatus("登入後即可同步學習路徑");
+        setMapStatus("登入後即可同步課程地圖");
         return;
       }
       if (!response.ok) throw new Error();
@@ -1025,7 +1046,7 @@ function RecommendationMap({ selected, setSelected, compare, catalog, branches, 
         setSavedMaps(data.maps);
       }
     } catch {
-      if (!signal?.aborted) setMapStatus("目前無法讀取已保存的路徑");
+      if (!signal?.aborted) setMapStatus("目前無法讀取已儲存的課程地圖");
     }
   }, []);
 
@@ -1042,7 +1063,7 @@ function RecommendationMap({ selected, setSelected, compare, catalog, branches, 
       const response = await fetch("/api/maps", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: mapName, payload: { selectedId: selected.id, compareIds: compare.map((item) => item?.id ?? null), courseIds: branches.flatMap((branch) => branch.courses.map((course) => course.id)) } }) });
       if (response.status === 401) {
         setNeedsSignIn(true);
-        setMapStatus("登入後即可同步學習路徑");
+        setMapStatus("登入後即可同步課程地圖");
         openSignIn();
         return;
       }
@@ -1075,12 +1096,22 @@ function RecommendationMap({ selected, setSelected, compare, catalog, branches, 
       restoreComparison([first, second]);
       setMapName(map.name);
       setMapStatus(`已載入「${map.name}」`);
-    } catch { setMapStatus("這筆學習路徑無法讀取"); }
+    } catch { setMapStatus("這筆課程地圖無法讀取"); }
   };
+  // "/?map=<id>" (from 我的學習路徑 in the profile) opens that saved map once the list and the catalog are in.
+  const openedInitial = useRef(false);
+  useEffect(() => {
+    if (!initialMapId || openedInitial.current || !savedMaps.length || !catalog.length) return;
+    openedInitial.current = true;
+    const map = savedMaps.find(({ id }) => id === initialMapId);
+    queueMicrotask(() => map ? openMap(map) : setMapStatus("找不到這筆已儲存的課程地圖"));
+    // openMap only reads the catalog and sets state; it is stable enough for a one-time open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialMapId, savedMaps, catalog.length]);
   return (
     <section className="mt-4">
-      <h2 className="mb-5 text-2xl font-bold tracking-tight">管理學習路徑</h2>
-      <div className="map-savebar mb-5 rounded-2xl border p-3 shadow-sm"><div className="flex flex-col gap-3 md:flex-row md:items-center"><div className="flex min-w-0 flex-1 items-center gap-2"><Save size={16} /><input aria-label="學習路徑名稱" className="map-name-input min-w-0 flex-1 rounded-xl border px-3 py-2 text-sm outline-none" value={mapName} onChange={(event) => setMapName(event.target.value)} maxLength={80} /></div><button className="save-map-button rounded-xl px-4 py-2.5 text-xs font-bold" onClick={saveMap}>儲存目前路徑</button><button className="history-button flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold" onClick={() => needsSignIn ? openSignIn() : setHistoryOpen((open) => !open)}><History size={15} />已保存路徑 <span>{savedMaps.length}</span></button></div>{mapStatus && <p className="mt-2 text-[11px] text-muted-foreground">{mapStatus}</p>}
+      <h2 className="mb-5 text-2xl font-bold tracking-tight">我的課程地圖</h2>
+      <div className="map-savebar mb-5 rounded-2xl border p-3 shadow-sm"><div className="flex flex-col gap-3 md:flex-row md:items-center"><div className="flex min-w-0 flex-1 items-center gap-2"><Save size={16} /><input aria-label="課程地圖名稱" className="map-name-input min-w-0 flex-1 rounded-xl border px-3 py-2 text-sm outline-none" value={mapName} onChange={(event) => setMapName(event.target.value)} maxLength={80} /></div><button className="save-map-button rounded-xl px-4 py-2.5 text-xs font-bold" onClick={saveMap}>儲存課程地圖</button><button className="history-button flex items-center justify-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold" onClick={() => needsSignIn ? openSignIn() : setHistoryOpen((open) => !open)}><History size={15} />已儲存的課程地圖 <span>{savedMaps.length}</span></button></div>{mapStatus && <p className="mt-2 text-[11px] text-muted-foreground">{mapStatus}</p>}
         {historyOpen && <div className="mt-3 grid gap-2 border-t pt-3 md:grid-cols-2 xl:grid-cols-3">{savedMaps.length ? savedMaps.map((map) => <div key={map.id} className="saved-map-row flex items-center gap-2 rounded-xl border p-3">{editingMapId === map.id ? <><input aria-label="新的地圖名稱" className="map-name-input min-w-0 flex-1 rounded-lg border px-2 py-1.5 text-xs" value={editingName} onChange={(event) => setEditingName(event.target.value)} autoFocus /><button aria-label="保存名稱" className="mini-action" onClick={() => renameMap(map, editingName)}><Check size={13} /></button><button aria-label="取消改名" className="mini-action" onClick={() => setEditingMapId(null)}><X size={13} /></button></> : <><button className="min-w-0 flex-1 text-left" onClick={() => openMap(map)}><span className="block truncate text-xs font-bold">{map.name}</span><span className="mt-1 block text-[10px] text-muted-foreground">{new Date(map.updatedAt).toLocaleString("zh-TW")}</span></button><button aria-label="重新命名" className="mini-action" onClick={() => { setEditingMapId(map.id); setEditingName(map.name); setDeleteConfirmId(null); }}><Pencil size={13} /></button>{deleteConfirmId === map.id ? <button aria-label="確認刪除" className="mini-action danger confirm-delete" onClick={() => deleteMap(map)}>確定</button> : <button aria-label="刪除地圖" className="mini-action danger" onClick={() => { setDeleteConfirmId(map.id); setEditingMapId(null); }}><Trash2 size={13} /></button>}</>}</div>) : <p className="py-3 text-xs text-muted-foreground">尚無紀錄，替目前路徑命名後儲存。</p>}</div>}
       </div>
     </section>

@@ -19,7 +19,7 @@
 - 學校、課程層級與授課語言篩選
 - 課程詳情與課程關聯說明
 - 兩門相容課程比較
-- 互動式課程地圖，追溯兩校可解析的官方先修、比對政大修課紀錄並排出逐學期順序
+- 互動式課程地圖（在「探索」的「課程地圖」），追溯兩校可解析的官方先修、比對政大修課紀錄並排出逐學期順序
 - 依已收錄的系所及入學年度比對系定必修
 - 瀏覽器端的課程收藏清單
 - 亮色／暗色主題與響應式版面
@@ -63,7 +63,7 @@
 ```mermaid
 flowchart LR
   subgraph Browser["瀏覽器"]
-    UI["app/page.tsx<br/>探索／學習路徑／收藏／課表"]
+    UI["app/page.tsx<br/>探索（列表／課程地圖）／學習路徑／收藏／課表"]
     TR["components/transcript-dialog.tsx<br/>+ lib/transcript-scan-client.ts<br/>pdfjs 轉圖、成績核對"]
     RESULT["app/transcripts/[id]/page.tsx<br/>成績單結果頁（伺服器元件）"]
     LS[("localStorage<br/>收藏、課表、主題")]
@@ -137,7 +137,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 
 ### 前端
 
-- `app/page.tsx` 是單一 client component，用 `useState` 管理 `view`（`discover`、`map`、`favorites`、`plan`），沒有另外的狀態管理或路由函式庫。`/?view=map` 會直接開啟學習路徑。
+- `app/page.tsx` 是單一 client component，用 `useState` 管理 `view`（`discover`、`map`、`favorites`、`plan`），沒有另外的狀態管理或路由函式庫。`/?view=map` 開啟學習路徑（AI 路徑與已儲存的路徑）。「探索」有兩種方式，`exploreMode` 為 `list`（課程列表）或 `map`（課程地圖：目標課、官方先修與後續課程、系定必修、課程地圖的儲存）；`/?mode=map` 直接開啟探索的課程地圖，`/?mode=map&map=<id>` 另外載入一筆已儲存的課程地圖，課程詳情的「設為學習地圖目標」也會切到這裡。以前放在學習路徑頁上方的課程地圖已搬到探索，舊的 `/?view=map` 連結仍可用，只是不再顯示課程地圖。
 - 課程資料透過 `hooks/use-course-catalog.ts` 取得：
   - `useCourseCatalogBootstrap`：呼叫 `/api/courses/bootstrap`，必要時分批把 seed 匯入 D1。
   - `useCourseDiscovery`：探索頁分頁查詢。有查詢字串時先呼叫 `POST /api/semantic-search`，沒有結果或失敗時改用 `GET /api/courses?q=`。
@@ -446,6 +446,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 已修課程與禁選名單：伺服器在 LLM 之前先建立禁選名單——學生修過的課，加上和修過的課「高信心等價」（上述分組判定為同組、且是直接配對）的候選，整個從候選集移除，LLM 不可能選到（`buildBanList`）。已修課程另外放在給 LLM 的「已修課程背景」區段（課名＋簡短目標，其餘只列課名），唯讀、不可選，用來讓它跳過已會的基礎。LLM 回答後伺服器再丟掉任何禁選或已修的 id（`dropBannedCourses`）。回應的 `skipped` 列出略過的課與對應的已修課，前端以一行說明顯示。
 - 程度判斷：步驟 A 會收到「學生背景」（已修課程與成績），每項能力多輸出 `current_level`（入門／有基礎／進階）、一句 `level_basis` 與 `level_confident`（修課紀錄是否足以明確判斷）。沒有任何資料就是入門且一律「不確定」。關鍵字會對應目前程度的下一步；對「有基礎」或「進階」的能力，只被這些能力命中的入門／概論／基礎類候選課（`skipFoundationCandidates`，候選不足 8 門時不過濾）會被濾掉，步驟 C 也會被告知各能力的程度。前端在能力標籤旁顯示「目前：有基礎」與判斷依據。
 - 針對目標的小問卷（取代舊的通用問卷）：流程分兩步，總共仍只有兩次 LLM 呼叫。第一步 `POST /api/learning-path/ai/skills` 跑步驟 A，除了能力與程度，還讓模型針對 `level_confident=false` 的能力出 2–5 題貼近目標的單選題（json_schema：`questions[]` 的 `skill`、`question`、`options[{label, level}]`），每個選項對應一個程度。伺服器用 `validateStageOne` 驗證：題目只留給「不確定」的能力、每能力最多一題、2–4 個有效選項、最多 5 題；沒有成績單時所有能力都算不確定。回傳 `skills`、`questions` 與一個簽章 token（`lib/ai-learning-path-token.ts`，HMAC-SHA256，金鑰由 `OPENAI_API_KEY` 衍生，30 分鐘有效，綁定目標與使用者，內含已驗證的步驟 A 結果與用量）。沒有任何題目時前端直接進第二步，不跳視窗；有題目時跳出 shadcn Dialog，每題可選答案或「略過這題」，也可以「全部略過」。第二步 `POST /api/learning-path/ai` 帶 `skillsToken` 與 `answers`（`{題目 id: 選項序號}`）：伺服器驗證 token（偽造、過期、換目標或換使用者回 400 `STAGE_ONE_INVALID`），不重跑步驟 A，用 `applyAnswers` 把答案決定性地套到程度上——修課紀錄已能明確判斷（`confident`）的能力不會被答案改動（修課紀錄優先），其餘能力的程度與依據改為「你的回答：「…」」，再接檢索、步驟 C 與排課。不帶 token 直接呼叫主 API 時，步驟 A 會在內部執行、不問問題。舊版通用問卷（經驗、數學、風格、負擔、補充）已移除；舊的 localStorage 問卷答案（`course-compass-ai-learning-path-questionnaire`）會在載入時清掉，舊的已存路徑結果照常可用。
+- 學習路徑頁上方會列出已儲存的路徑（點一下直接載入）。
 - 儲存與管理：產生結果下方有一列儲存狀態。登入後按「儲存」會把目前的路徑（包含手動排序、換掉的課、學期數與學分上限）存進 `ai_learning_paths`，名稱預設是「目標 · 日期」，也可以先自己命名；已儲存的路徑有改動時顯示「有尚未儲存的變更」，可「更新」原本那條或「另存新路徑」。未登入時顯示「尚未儲存」並提示登入。localStorage（`course-compass-ai-learning-path`）只當作尚未儲存的草稿，會記住它對應的已儲存路徑。每位使用者最多 30 條，單條結果上限 400,000 字元。管理在 `/profile#paths`（見下方）；「開啟」會連到 `/?view=map&path=<id>`，把儲存的路徑載入學習路徑頁，若目前有未儲存的內容會先詢問。API：`/api/learning-path/saved`（伺服端用 `lib/ai-learning-path-saved.ts` 驗證並只保留已知欄位，每個查詢都限定在目前登入的使用者）。
 - 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
 - 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`、`tests/ai-learning-path-questions.test.mjs`、`tests/ai-learning-path-saved.test.mjs`、`tests/saved-paths-api.test.mjs`（需要執行中的伺服器與兩個帳號，環境變數 SAVED_PATHS_API_BASE、SAVED_PATHS_USER_A、SAVED_PATHS_USER_B 為 email:password，沒設定就略過）（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、程度、針對目標的問題驗證與套用、token 簽章）。
@@ -459,9 +460,9 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
   - 成績單：開啟原本的上傳視窗（JSON 優先，OCR 備援），並列出所有成績單，可設為「使用中」（`PATCH /api/transcripts/:id`）、查看分析（`/transcripts/:id`）或刪除。AI 學習路徑與課程地圖讀取的是使用中的那份。
   - 我的修課紀錄：上方是完整的成績單分析（吉祥物結果、系所修課分布、科目與對應系所），與 `/transcripts/:id` 共用 `components/transcript-result.tsx`；下方是使用中成績單依學期分組的修課紀錄，含學分、成績、狀態與每學期／總計的修習學分、實得學分、加權平均（`lib/profile-records.ts`）。舊連結 `#mascot` 會開啟這個分頁。
   - 吉祥物只看修課紀錄的系所分布，不看本系：單一系所領先時顯示它的吉祥物；多個系所並列最多時，並列系所的吉祥物圖並排顯示（`profileMascots`）。
-  - 我的學習路徑（`#paths`，`components/saved-paths-panel.tsx`）：列出已儲存的 AI 學習路徑，顯示名稱、目標、學期數、課程數與更新時間；可「開啟」（到學習路徑頁載入並繼續編輯）、「重新命名」與「刪除」（會先確認）。
+  - 我的學習路徑（`#paths`，`components/saved-paths-panel.tsx`）：列出已儲存的 AI 學習路徑，顯示名稱、目標、學期數、課程數與更新時間；可「開啟」（到學習路徑頁載入並繼續編輯）、「重新命名」與「刪除」（會先確認）。下方的「課程地圖」區列出舊的課程地圖儲存（`recommendation_maps`），可開啟（到探索的課程地圖）或刪除，沒有舊資料時不顯示。
   - 未登入時顯示登入提示。
-- 首頁只留一個小連結：學習路徑頁的「管理成績單」與 AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
+- 首頁只留一個小連結：探索「課程地圖」上方的「管理成績單」與 AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
 
 ## Current limitations
 

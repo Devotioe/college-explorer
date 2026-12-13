@@ -125,20 +125,37 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const [saveName, setSaveName] = useState("");
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState("");
+  const [paths, setPaths] = useState<SavedPathMeta[]>([]);
+
+  // Puts a stored path (the draft, or one opened from the account) on screen.
+  const applyStored = (stored: StoredPath, link: SavedLink | null) => {
+    const start = parsePlanTerm(stored.startTerm);
+    setResult(stored);
+    setGoal(stored.goal);
+    setSemesters(stored.semesters);
+    setCreditCap(stored.creditCap);
+    const swapped = Array.isArray(stored.swaps) && stored.manualLayout ? stored.swaps : [];
+    const layout = start ? reconcileLayout(stored.manualLayout, applySwaps(stored.courses, swapped), planTerms(start, stored.semesters)) : null;
+    setManualLayout(layout);
+    setSwaps(layout ? swapped : []);
+    setSaved(link);
+  };
+  const fetchSaved = async (id: string) => {
+    const response = await fetch("/api/learning-path/saved/" + encodeURIComponent(id));
+    const data = await response.json().catch(() => null) as { path?: SavedPathMeta & { result: StoredPath }; error?: string } | null;
+    if (!response.ok || !data?.path) throw new Error(data?.error ?? "無法開啟這條學習路徑。");
+    const { result: stored, ...meta } = data.path;
+    return { stored: { ...stored, semesters: meta.semesters, creditCap: meta.creditCap }, link: { id: meta.id, name: meta.name, snapshot: null } satisfies SavedLink };
+  };
+  const refreshPaths = async () => {
+    try {
+      const response = await fetch("/api/learning-path/saved");
+      const data = await response.json().catch(() => null) as { paths?: SavedPathMeta[] } | null;
+      if (response.ok && data?.paths) setPaths(data.paths);
+    } catch { /* the list is a convenience */ }
+  };
 
   useEffect(() => {
-    const apply = (stored: StoredPath, link: SavedLink | null) => {
-      const start = parsePlanTerm(stored.startTerm);
-      setResult(stored);
-      setGoal(stored.goal);
-      setSemesters(stored.semesters);
-      setCreditCap(stored.creditCap);
-      const swapped = Array.isArray(stored.swaps) && stored.manualLayout ? stored.swaps : [];
-      const layout = start ? reconcileLayout(stored.manualLayout, applySwaps(stored.courses, swapped), planTerms(start, stored.semesters)) : null;
-      setManualLayout(layout);
-      setSwaps(layout ? swapped : []);
-      setSaved(link);
-    };
     queueMicrotask(async () => {
       try { localStorage.removeItem(retiredQuestionnaireKey); } catch { /* storage is optional */ }
       const draft = readStoredResult();
@@ -152,18 +169,17 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           openSignIn();
         } else if (!unsaved || window.confirm("目前的學習路徑有尚未儲存的內容，開啟儲存的路徑會取代它。要繼續嗎？")) {
           try {
-            const response = await fetch("/api/learning-path/saved/" + encodeURIComponent(pathId));
-            const data = await response.json().catch(() => null) as { path?: SavedPathMeta & { result: StoredPath }; error?: string } | null;
-            if (!response.ok || !data?.path) throw new Error(data?.error ?? "無法開啟這條學習路徑。");
-            const { result: saved, ...meta } = data.path;
-            apply({ ...saved, semesters: meta.semesters, creditCap: meta.creditCap }, { id: meta.id, name: meta.name, snapshot: null });
+            const opened = await fetchSaved(pathId);
+            applyStored(opened.stored, opened.link);
+            void refreshPaths();
             return;
           } catch (caught) {
             setError(caught instanceof Error ? caught.message : "無法開啟這條學習路徑。");
           }
         }
       }
-      if (draft) apply(draft, signedIn ? draft.saved ?? null : null);
+      if (draft) applyStored(draft, signedIn ? draft.saved ?? null : null);
+      if (signedIn) void refreshPaths();
     });
     // Runs once per mounted account (the page remounts this component when the account changes).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -199,6 +215,20 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   }, [saved, snapshot]);
   const saveState = !result ? "none" : !signedIn ? "guest" : !saved ? "unsaved" : saved.snapshot === null || saved.snapshot === snapshot ? "saved" : "dirty";
 
+  // Opens one of the saved paths here (asks first when the current one has unsaved content).
+  const openSaved = async (id: string) => {
+    if ((saveState === "unsaved" || saveState === "dirty") && !window.confirm("目前的學習路徑有尚未儲存的內容，開啟儲存的路徑會取代它。要繼續嗎？")) return;
+    setSaveMessage("");
+    setError("");
+    try {
+      const opened = await fetchSaved(id);
+      discardManual();
+      applyStored(opened.stored, opened.link);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "無法開啟這條學習路徑。");
+    }
+  };
+
   // Saves the current path to the account: updates the linked one, or creates a new one.
   const savePath = async (asNew: boolean) => {
     if (!result) return;
@@ -221,6 +251,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
       setSaved({ id: data.path.id, name: data.path.name, snapshot });
       setSaveName("");
       setSaveMessage(update ? "已更新" : "已儲存");
+      void refreshPaths();
     } catch (caught) {
       setSaveMessage(caught instanceof Error ? caught.message : "儲存失敗，請稍後再試。");
     } finally {
@@ -341,6 +372,13 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         <p>說說你想做到什麼，AI 會從政大課程中挑課，再依先修、開課學期與學分上限排進接下來的學期。排好後可以自己拖曳調整順序。</p>
       </div>
     </div>
+    {signedIn && paths.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-2 text-sm" aria-label="已儲存的學習路徑" data-saved-paths>
+      <span className="font-bold">已儲存：</span>
+      {paths.map((path) => <button key={path.id} type="button" onClick={() => void openSaved(path.id)} title={path.goal} aria-current={saved?.id === path.id}
+        className={"rounded-full border px-3 py-1 font-bold " + (saved?.id === path.id ? "border-[var(--nccu)] bg-[var(--surface-2)]" : "border-[var(--border)]")}>
+        {path.name}・{path.courseCount} 門</button>)}
+      <a className="font-bold underline" href={profileHref("paths")}>管理</a>
+    </div>}
     <form className="mt-4 grid gap-3" onSubmit={generate}>
       <label className="grid gap-1.5 text-sm font-bold">
         學習目標
