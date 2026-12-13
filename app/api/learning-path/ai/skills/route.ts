@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { signToken } from "../../../../../lib/ai-learning-path-token";
-import { getCatalog, parseGoalRequest, readTakenCourses, runStageOne, signingSecret, summarizeUsage, upstreamResponse, type StageOnePayload, type TokenUsage } from "../shared";
+import { forcedModeFrom, getCatalog, parseGoalRequest, readCurrentPath, readTakenCourses, runStageOne, signingSecret, summarizeUsage, upstreamResponse, type StageOnePayload, type TokenUsage } from "../shared";
 
 // Step one of the AI learning path: goal -> skills with levels, plus the few questions worth asking
 // when the transcript cannot settle a skill's level. The signed token goes back with the answers to
@@ -8,15 +8,19 @@ import { getCatalog, parseGoalRequest, readTakenCourses, runStageOne, signingSec
 export async function POST(request: Request) {
   const parsed = await parseGoalRequest(request);
   if (!parsed.ok) return parsed.response;
-  const { goal } = parsed;
-  const taken = await readTakenCourses(getCatalog().courses);
+  const { goal, body } = parsed;
+  const { courses } = getCatalog();
+  const current = readCurrentPath(body.current, courses);
+  if (current instanceof NextResponse) return current;
+  const forcedMode = forcedModeFrom(body.mode);
+  const taken = await readTakenCourses(courses);
   const usage: TokenUsage[] = [];
   try {
-    const { skills, questions } = await runStageOne(goal, taken, AbortSignal.timeout(120_000), usage);
+    const { skills, questions, mode, modeReason } = await runStageOne(goal, taken, AbortSignal.timeout(120_000), usage, { current, forcedMode });
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
-    const payload: StageOnePayload = { goal, user: taken.userId, skills, questions, usage };
+    const payload: StageOnePayload = { goal, user: taken.userId, skills, questions, usage, mode, modeReason, ...(mode === "extend" && current ? { current } : {}) };
     return NextResponse.json({
-      goal, skills, questions, token: await signToken(payload, signingSecret()),
+      goal, skills, questions, mode, modeReason, token: await signToken(payload, signingSecret()),
       usage: summarizeUsage(usage), transcript: { signedIn: taken.signedIn, rows: taken.rows },
     });
   } catch (error) {

@@ -2,7 +2,8 @@ import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
 import seed from "../../../../data/course-seed.json";
 import {
-  isCompletedGrade, skillPlanInstructions, skillPlanSchema, titleKey, validateStageOne, type PathSkill, type SkillQuestion,
+  currentPathInstructions, describeCurrentPath, isCompletedGrade, sanitizeCurrentPath, skillPlanInstructions, skillPlanSchema, titleKey, validateStageOne,
+  type CurrentPath, type PathMode, type PathSkill, type SkillQuestion,
 } from "../../../../lib/ai-learning-path";
 import { describeBackground, formatTakenBackground, type TakenRow } from "../../../../lib/ai-learning-path-profile";
 import { readStructuredOutput, stageSettings, type Stage } from "../../../../lib/ai-learning-path-models";
@@ -116,7 +117,24 @@ export function getCatalog() {
 export type TakenCourses = Awaited<ReturnType<typeof readTakenCourses>>;
 
 // What step one hands to step two, signed so the client cannot edit it.
-export type StageOnePayload = { goal: string; user: string; skills: PathSkill[]; questions: SkillQuestion[]; usage: TokenUsage[] };
+// mode / modeReason say whether the new goal extends the current path (then current, the checked
+// summary of it, is signed along) or replaces it; skills are the new skills only when extending.
+export type StageOnePayload = {
+  goal: string; user: string; skills: PathSkill[]; questions: SkillQuestion[]; usage: TokenUsage[];
+  mode: PathMode; modeReason: string; current?: CurrentPath;
+};
+
+export function forcedModeFrom(value: unknown): PathMode | undefined {
+  return value === "extend" || value === "replace" ? value : undefined;
+}
+
+// The client's description of the path on screen, checked against the catalog. Returns undefined
+// when none was sent, a response when it is invalid.
+export function readCurrentPath(value: unknown, courses: Map<string, CatalogCourse>) {
+  if (value === undefined || value === null) return undefined;
+  const checked = sanitizeCurrentPath(value, (id) => courses.has(id));
+  return checked.ok ? checked.current : NextResponse.json({ error: checked.error, code: "CURRENT_PATH_INVALID" }, { status: 400 });
+}
 
 export function signingSecret() {
   return "learning-path-stage-one:" + env.OPENAI_API_KEY;
@@ -137,11 +155,18 @@ export async function parseGoalRequest(request: Request) {
 }
 
 // Stage one: goal + what the student has taken -> skills with levels, plus the questions worth asking.
-export async function runStageOne(goal: string, taken: TakenCourses, signal: AbortSignal, usage: TokenUsage[]) {
+export async function runStageOne(goal: string, taken: TakenCourses, signal: AbortSignal, usage: TokenUsage[], options: { current?: CurrentPath; forcedMode?: PathMode } = {}) {
   const background = describeBackground(formatTakenBackground(taken.completed));
+  const { current, forcedMode } = options;
+  // Forced replace ignores the current path entirely, so the model never sees it.
+  const showCurrent = current && forcedMode !== "replace";
+  const { courses } = getCatalog();
+  const input = "學習目標：" + goal + (background ? "\n" + background : "")
+    + (showCurrent ? "\n\n" + describeCurrentPath(current, (id) => courses.get(id)?.titleZh ?? id) : "");
   return validateStageOne(
-    await requestStructured("skills", skillPlanInstructions, "學習目標：" + goal + (background ? "\n" + background : ""), "learning_path_skills", skillPlanSchema, signal, usage),
+    await requestStructured("skills", skillPlanInstructions + (showCurrent ? "\n" + currentPathInstructions(forcedMode) : ""), input, "learning_path_skills", skillPlanSchema, signal, usage),
     taken.completed.length > 0,
+    { current: Boolean(current), existing: current?.skills, forcedMode: current ? forcedMode : undefined },
   );
 }
 

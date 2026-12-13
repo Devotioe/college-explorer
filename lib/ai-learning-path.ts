@@ -2,6 +2,8 @@
 // retrieved candidate list. Everything here is deterministic so it can be unit-tested
 // and rerun on the client when the user changes the number of semesters.
 
+import type { PathLayout } from "./ai-learning-path-layout";
+
 export type PathTermKind = "fall" | "spring" | "either" | "unknown";
 export const SKILL_LEVELS = ["入門", "有基礎", "進階"] as const;
 export type SkillLevel = (typeof SKILL_LEVELS)[number];
@@ -12,6 +14,10 @@ export type PathSkill = { name: string; keywords: string[]; priority: number; le
 export type SkillOption = { label: string; level: SkillLevel };
 export type SkillQuestion = { id: string; skill: string; question: string; options: SkillOption[] };
 export type SkillAnswers = Record<string, number>;
+// What the student asked for on top of a loaded path: extend it, or replace it with a new goal.
+export type PathMode = "extend" | "replace";
+// The path that is on screen when the student presses 產生: goal, skills and where each course sits.
+export type CurrentPath = { goal: string; startTerm: string; skills: PathSkill[]; layout: PathLayout };
 export type PathAlternativeChoice = { courseId: string; note: string };
 export type PathSelection = {
   courseId: string; skill: string; reason: string; orderReason: string; dependsOn: string[]; priority: number;
@@ -60,6 +66,8 @@ export const skillPlanSchema = schemaObject({
     question: { type: "string" },
     options: { type: "array", items: schemaObject({ label: { type: "string" }, level: { type: "string", enum: [...SKILL_LEVELS] } }) },
   }) },
+  mode: { type: "string", enum: ["extend", "replace"] },
+  mode_reason: { type: "string" },
 });
 
 export const courseSelectionSchema = schemaObject({
@@ -83,8 +91,32 @@ export const skillPlanInstructions = [
   "level_confident：只有已修課程明確足以判斷這項能力的程度時才填 true（例如有直接相關的課和成績，或明確沒有任何相關課但這項能力顯然需要從頭學）。只能靠猜的就填 false。沒有已修課程資料時，每項能力都填 false。",
   "questions：針對 level_confident 為 false 的能力，各問最多一題，幫你判斷學生真正的程度；全部能力都有把握時 questions 留空陣列。最多 5 題，挑最影響選課的能力優先。每題 skill 必須與能力 name 完全相同；question 用繁體中文一句話，要貼近學生的目標與能力（例如目標是做 app，就問做過什麼樣的 app，不要問泛泛的「你程度如何」）；options 給 3 到 4 個互斥的單選答案，label 用繁體中文、具體描述做過或會的事（20 字內），level 對應該答案代表的程度，並涵蓋由淺到深，第一個選項應是「完全沒接觸過」這一類。",
   "關鍵字要對應學生目前程度的下一步：有基礎或進階的能力，關鍵字不要放入門、概論、基礎類的課名，改放中階以上的課名（例如已會程式設計就找資料結構、物件導向、軟體工程）。程度不確定的能力，關鍵字從入門到中階都放一些。",
+  "mode 與 mode_reason：只有輸入附有「目前的學習路徑」時才需要判斷；沒有時 mode 填 replace、mode_reason 填空字串。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
+
+// Appended to the stage-two instructions when the student extends a path that already exists.
+export const extendSelectionInstructions = [
+  "這次是在學生「既有的學習路徑」上延伸：既有路徑的課程已定案，不可重選、不可更動，也不在候選裡。",
+  "只從候選課程挑出要「新增」的課，補足這次要求的新能力；不要為了湊數而挑課。",
+  "新增課程若需要先修既有路徑中的課，depends_on 可以填那門既有課程的 id；skill 填能力清單中的名稱。",
+].join("\n");
+
+// Appended to the stage-one instructions when a path is already on screen. forced is set when the
+// student picked the mode (redo with the other one), so the model only follows it.
+export function currentPathInstructions(forced?: PathMode) {
+  return forced === "extend" ? [
+    "輸入附有學生「目前的學習路徑」。學生已指定要「延伸」這條路徑：mode 填 extend，mode_reason 填「使用者指定」。",
+    "skills 只列出學生這次的要求新增或加強的能力；已經在目前路徑中的能力請沿用同樣的名稱。",
+  ].join("\n") : forced === "replace" ? [
+    "輸入附有學生「目前的學習路徑」，但學生已指定要「換新目標」：mode 填 replace，mode_reason 填「使用者指定」，skills 完全依這次的目標拆解，不要參考目前路徑。",
+  ].join("\n") : [
+    "輸入附有學生「目前的學習路徑」。請依這次的要求判斷 mode：",
+    "- extend：要求是在目前路徑上補充，例如加入新主題、加深某一塊、調整範圍。skills 只列出這次新增或加強的能力；已經在目前路徑中的能力請沿用同樣的名稱。",
+    "- replace：要求是和目前路徑不同的目標（例如目前是資料分析、這次想做遊戲）。skills 完全依新目標拆解，不要參考目前路徑。",
+    "這次的目標和目前路徑的目標幾乎相同時，視為重新產生，選 replace。沒把握時選 replace。mode_reason 用繁體中文一句話說明判斷的理由。",
+  ].join("\n");
+}
 
 export const courseSelectionInstructions = [
   "你是大學選課顧問。根據學生的學習目標、能力清單與候選課程，挑出能組成學習路徑的課程。",
@@ -143,8 +175,24 @@ const chineseText = (text: string) => text.replace(/(?<!\d),|,(?!\d)/gu, "，").
 // Stage one's full answer: the skills plus the questions worth asking. Without any transcript there
 // is no evidence, so no skill counts as confident. Questions only survive for skills that are not
 // confident, once per skill, with 2 to 4 valid options.
-export function validateStageOne(value: unknown, hasEvidence: boolean): { skills: PathSkill[]; questions: SkillQuestion[] } {
-  const skills = validateSkillPlan(value).map((skill) => ({ ...skill, confident: hasEvidence && skill.confident === true }));
+export type StageOneOptions = { current?: boolean; existing?: readonly PathSkill[]; forcedMode?: PathMode };
+
+const skillKey = (name: string) => name.normalize("NFKC").trim().toLowerCase();
+
+export function validateStageOne(value: unknown, hasEvidence: boolean, options: StageOneOptions = {}): {
+  skills: PathSkill[]; questions: SkillQuestion[]; mode: PathMode; modeReason: string;
+} {
+  // Without a path on screen there is nothing to extend.
+  const raw = value && typeof value === "object" ? (value as Record<string, unknown>).mode : undefined;
+  const mode: PathMode = !options.current ? "replace" : options.forcedMode ?? (raw === "extend" ? "extend" : "replace");
+  const modeReason = !options.current ? "" : options.forcedMode ? "使用者指定" : clean(value && typeof value === "object" ? (value as Record<string, unknown>).mode_reason : "", 160);
+  const known = new Map((mode === "extend" ? options.existing ?? [] : []).map((skill) => [skillKey(skill.name), skill]));
+  // A skill that is already on the path keeps its level; only new skills may be asked about.
+  const skills = validateSkillPlan(value).map((skill): PathSkill => {
+    const existing = known.get(skillKey(skill.name));
+    if (existing?.level) return { ...skill, level: existing.level, levelBasis: existing.levelBasis, confident: true };
+    return { ...skill, confident: hasEvidence && skill.confident === true };
+  });
   const byName = new Map(skills.map((skill) => [skill.name, skill]));
   const asked = new Set<string>();
   const questions: SkillQuestion[] = [];
@@ -152,18 +200,95 @@ export function validateStageOne(value: unknown, hasEvidence: boolean): { skills
     const skill = clean(item.skill, 40);
     const question = chineseText(clean(item.question, 120));
     if (!question || asked.has(skill) || !byName.has(skill) || byName.get(skill)!.confident) continue;
-    const options: SkillOption[] = [];
+    const choices: SkillOption[] = [];
     for (const option of records(item, "options")) {
       const label = chineseText(clean(option.label, 60));
       const level = SKILL_LEVELS.find((candidate) => candidate === option.level);
-      if (label && level && !options.some((existing) => existing.label === label)) options.push({ label, level });
+      if (label && level && !choices.some((existing) => existing.label === label)) choices.push({ label, level });
     }
-    if (options.length < 2) continue;
+    if (choices.length < 2) continue;
     asked.add(skill);
-    questions.push({ id: "q" + (questions.length + 1), skill, question, options: options.slice(0, 4) });
+    questions.push({ id: "q" + (questions.length + 1), skill, question, options: choices.slice(0, 4) });
     if (questions.length === MAX_QUESTIONS) break;
   }
-  return { skills, questions };
+  return { skills, questions, mode, modeReason };
+}
+
+export const MAX_MERGED_SKILLS = 12;
+
+// Extend mode: the skills already on the path stay as they are (a same-named new skill only adds
+// keywords); skills that are new are appended.
+export function mergeSkills(existing: readonly PathSkill[], fresh: readonly PathSkill[]): PathSkill[] {
+  const merged = existing.map((skill) => ({ ...skill }));
+  const index = new Map(merged.map((skill, position) => [skillKey(skill.name), position]));
+  for (const skill of fresh) {
+    const position = index.get(skillKey(skill.name));
+    if (position === undefined) {
+      if (merged.length < MAX_MERGED_SKILLS) { index.set(skillKey(skill.name), merged.length); merged.push({ ...skill }); }
+    } else {
+      merged[position] = { ...merged[position], keywords: [...new Set([...merged[position].keywords, ...skill.keywords])].slice(0, MAX_KEYWORDS) };
+    }
+  }
+  return merged;
+}
+
+const TERM_ID = /^\d{3}-[12]$/u;
+export const MAX_CURRENT_COURSES = 60;
+
+// The current path as the client reports it. Text is cleaned and every course id must be a real
+// course (isRealCourse), so only known courses and short plain text can reach a prompt.
+export function sanitizeCurrentPath(value: unknown, isRealCourse: (id: string) => boolean): { ok: true; current: CurrentPath } | { ok: false; error: string } {
+  const fail = (error: string) => ({ ok: false as const, error });
+  if (!value || typeof value !== "object") return fail("目前的學習路徑資料有誤。");
+  const source = value as Record<string, unknown>;
+  const goal = clean(source.goal, 300);
+  if (goal.length < 2) return fail("目前的學習路徑缺少學習目標。");
+  if (typeof source.startTerm !== "string" || !TERM_ID.test(source.startTerm)) return fail("目前的學習路徑缺少起始學期。");
+  const layout = source.layout && typeof source.layout === "object" ? source.layout as Record<string, unknown> : null;
+  const termsSource = layout?.terms && typeof layout.terms === "object" && !Array.isArray(layout.terms) ? layout.terms as Record<string, unknown> : null;
+  if (!layout || !termsSource || !Array.isArray(layout.overflow)) return fail("目前的學習路徑排課資料有誤。");
+  const seen = new Set<string>();
+  const ids = (list: unknown): string[] | null => {
+    if (!Array.isArray(list)) return null;
+    const result: string[] = [];
+    for (const id of list) {
+      if (typeof id !== "string" || !isRealCourse(id) || seen.has(id)) return null;
+      seen.add(id);
+      result.push(id);
+    }
+    return result;
+  };
+  const terms: Record<string, string[]> = {};
+  for (const [term, list] of Object.entries(termsSource)) {
+    const parsed = TERM_ID.test(term) ? ids(list) : null;
+    if (!parsed) return fail("目前的學習路徑含有不存在的課程或學期，請改用「換新目標」。");
+    terms[term] = parsed;
+  }
+  const overflow = ids(layout.overflow);
+  if (!overflow) return fail("目前的學習路徑含有不存在的課程，請改用「換新目標」。");
+  if (!seen.size || seen.size > MAX_CURRENT_COURSES) return fail("目前的學習路徑課程數量不正確。");
+  const skills: PathSkill[] = [];
+  for (const item of Array.isArray(source.skills) ? source.skills.slice(0, MAX_MERGED_SKILLS) : []) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    const name = clean(entry.name, 40);
+    if (!name || skills.some((skill) => skillKey(skill.name) === skillKey(name))) continue;
+    const keywords = [...new Set((Array.isArray(entry.keywords) ? entry.keywords : []).map((keyword) => clean(keyword, 40)).filter((keyword) => keyword.length >= 2))].slice(0, MAX_KEYWORDS);
+    const level = SKILL_LEVELS.find((candidate) => candidate === entry.level);
+    skills.push({ name, keywords: keywords.length ? keywords : [name], priority: clampPriority(entry.priority), ...(level ? { level, levelBasis: clean(entry.levelBasis, 120) } : {}) });
+  }
+  return { ok: true, current: { goal, startTerm: source.startTerm, skills, layout: { terms, overflow } } };
+}
+
+// The compact summary stage one and stage two read: goal, skills with levels, courses per semester.
+// Titles come from the catalog, not from the client.
+export function describeCurrentPath(current: CurrentPath, titleOf: (id: string) => string) {
+  const list = (ids: readonly string[]) => ids.map((id) => id + " " + titleOf(id)).join("、");
+  const lines = ["目前的學習路徑：", "目標：" + current.goal];
+  if (current.skills.length) lines.push("能力：" + current.skills.map(({ name, level }) => name + (level ? "（" + level + "）" : "")).join("、"));
+  for (const [term, ids] of Object.entries(current.layout.terms)) if (ids.length) lines.push(term + "：" + list(ids));
+  if (current.layout.overflow.length) lines.push("延伸選修：" + list(current.layout.overflow));
+  return lines.join("\n");
 }
 
 // Turns the student's answers into skill levels. Answers are {questionId: optionIndex}; unknown ids,
@@ -191,7 +316,7 @@ export function applyAnswers(skills: readonly PathSkill[], questions: readonly S
 
 // candidateIds are the courses the model may put in the path; alternativeIds (default: the same set)
 // are the courses it may list as alternatives, which can include look-alikes of a slot.
-export function validateCourseSelection(value: unknown, candidateIds: ReadonlySet<string>, skills: readonly PathSkill[], alternativeIds: ReadonlySet<string> = candidateIds): PathSelection[] {
+export function validateCourseSelection(value: unknown, candidateIds: ReadonlySet<string>, skills: readonly PathSkill[], alternativeIds: ReadonlySet<string> = candidateIds, fixedIds: ReadonlySet<string> = new Set()): PathSelection[] {
   const skillNames = new Set(skills.map(({ name }) => name));
   const picked = new Map<string, PathSelection>();
   const rawAlternatives = new Map<string, unknown[]>();
@@ -223,10 +348,10 @@ export function validateCourseSelection(value: unknown, candidateIds: ReadonlySe
       if (selection.alternatives.length === MAX_ALTERNATIVES) break;
     }
   }
-  // Dependencies may only point at other selected courses.
+  // Dependencies may only point at other selected courses, or at courses already fixed on the path.
   return [...picked.values()].map((selection) => ({
     ...selection,
-    dependsOn: [...new Set(selection.dependsOn)].filter((id) => id !== selection.courseId && picked.has(id)),
+    dependsOn: [...new Set(selection.dependsOn)].filter((id) => id !== selection.courseId && (picked.has(id) || fixedIds.has(id))),
   }));
 }
 
@@ -367,7 +492,9 @@ function fitsTerm(kind: PathTermKind, term: string) {
 // (a single course larger than the cap may still take an empty term). Higher-priority courses
 // and the prerequisites they need are placed first; whatever does not fit is returned in
 // overflow with the reason.
-export function scheduleLearningPath(courses: readonly PathCourse[], terms: readonly PathTerm[], creditCap = DEFAULT_CREDIT_CAP): PathPlan {
+// locked (extend mode): course id -> the term it stays in, or null when it stays in the overflow
+// list. Locked courses are in courses, are never moved, and take their credits from the terms first.
+export function scheduleLearningPath(courses: readonly PathCourse[], terms: readonly PathTerm[], creditCap = DEFAULT_CREDIT_CAP, locked?: ReadonlyMap<string, string | null>): PathPlan {
   const cap = Number.isFinite(creditCap) && creditCap > 0 ? creditCap : DEFAULT_CREDIT_CAP;
   const byId = new Map(courses.map((course) => [course.id, course]));
   const notes: string[] = [];
@@ -411,7 +538,16 @@ export function scheduleLearningPath(courses: readonly PathCourse[], terms: read
   const placedAt = new Map<string, number>();
   const planned = terms.map((term) => ({ ...term, courses: [] as PathCourse[], credits: 0 }));
   planned.forEach((slot, index) => {
-    const ready = courses.filter((course) => !placedAt.has(course.id) && fitsTerm(course.term, slot.term)
+    for (const [id, term] of locked ?? []) {
+      const course = byId.get(id);
+      if (term !== slot.term || !course) continue;
+      slot.courses.push(course);
+      slot.credits += Math.max(0, course.credits);
+      placedAt.set(id, index);
+    }
+  });
+  planned.forEach((slot, index) => {
+    const ready = courses.filter((course) => !placedAt.has(course.id) && !locked?.has(course.id) && fitsTerm(course.term, slot.term)
       && [...(deps.get(course.id) ?? [])].every((dep) => (placedAt.get(dep) ?? Infinity) < index)).sort(order);
     for (const course of ready) {
       const credits = Math.max(0, course.credits);
@@ -422,7 +558,7 @@ export function scheduleLearningPath(courses: readonly PathCourse[], terms: read
     }
   });
 
-  const overflow = courses.filter((course) => !placedAt.has(course.id)).sort(order).map((course) => {
+  const overflow = courses.filter((course) => !placedAt.has(course.id) && !locked?.has(course.id)).sort(order).map((course) => {
     const missing = [...(deps.get(course.id) ?? [])].filter((dep) => !placedAt.has(dep));
     const earliest = Math.max(-1, ...[...(deps.get(course.id) ?? [])].map((dep) => placedAt.get(dep) ?? -1)) + 1;
     const fitting = planned.filter(({ term }, index) => index >= earliest && fitsTerm(course.term, term));
@@ -445,4 +581,24 @@ export function scheduleLearningPath(courses: readonly PathCourse[], terms: read
   });
   if (overflow.length) notes.push("有 " + overflow.length + " 門課在 " + terms.length + " 個學期內排不下，列為延伸選修。增加學期數或每學期學分上限可以排進更多課。");
   return { terms: planned, overflow, creditCap: cap, notes };
+}
+
+// Extend mode: fixed courses (already on the path) keep their semester or overflow place exactly;
+// the new courses go into whatever capacity is left, with the same rules as a fresh schedule
+// (prerequisites earlier, usual offering term, credit cap, semester limit).
+export function extendLearningPath(fixed: readonly PathCourse[], layout: PathLayout, additions: readonly PathCourse[], terms: readonly PathTerm[], creditCap = DEFAULT_CREDIT_CAP) {
+  const known = new Set(fixed.map(({ id }) => id));
+  const locked = new Map<string, string | null>();
+  for (const { term } of terms) for (const id of layout.terms[term] ?? []) if (known.has(id) && !locked.has(id)) locked.set(id, term);
+  for (const id of [...layout.overflow, ...fixed.map((course) => course.id)]) if (known.has(id) && !locked.has(id)) locked.set(id, null);
+  const plan = scheduleLearningPath([...fixed, ...additions.filter(({ id }) => !known.has(id))], terms, creditCap, locked);
+  const fixedOverflow = [...locked].filter(([, term]) => term === null).map(([id]) => id);
+  return {
+    layout: {
+      terms: Object.fromEntries(plan.terms.map((slot) => [slot.term, slot.courses.map(({ id }) => id)])),
+      overflow: [...fixedOverflow, ...plan.overflow.map(({ id }) => id)],
+    } satisfies PathLayout,
+    overflow: plan.overflow,
+    notes: plan.notes,
+  };
 }

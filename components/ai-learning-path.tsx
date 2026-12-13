@@ -9,7 +9,7 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Loader2, RotateCcw, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
-  DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathSkill, type SkillAnswers, type SkillQuestion,
+  DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathMode, type PathSkill, type SkillAnswers, type SkillQuestion,
 } from "../lib/ai-learning-path";
 import { profileHref } from "../lib/profile-records";
 import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
@@ -37,6 +37,16 @@ type AiPathResult = {
 };
 // Step one's reply: the skills, the questions worth asking and the signed token to send back.
 type StageOneReply = { skills: PathSkill[]; questions: SkillQuestion[]; token: string };
+// The path that was on screen when 產生 was pressed (what extend mode builds on), and the request that
+// started a run. Kept so the other mode can be tried on the same starting point.
+type RunBase = { result: AiPathResult; manualLayout: PathLayout | null; swaps: SwapStep[]; saved: SavedLink | null; layout: PathLayout };
+type RunContext = { prompt: string; base: RunBase | null; forced?: PathMode; semesters: number; creditCap: number };
+// What the AI decided when a path was already on screen.
+type Decision = { mode: PathMode; reason: string; forced: boolean; added?: number; overflow?: number; notes?: string[] };
+type AiPathResponse = AiPathResult & {
+  mode?: PathMode; modeReason?: string;
+  extension?: { baseCourseIds: string[]; layout: PathLayout; notes: string[]; addedCount: number; overflowCount: number };
+};
 // The saved path this one is linked to. snapshot is what was last saved; null means "take the
 // current state as the saved one" (just opened from the account, before the layout was reconciled).
 type SavedLink = { id: string; name: string; snapshot: string | null };
@@ -45,7 +55,6 @@ type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: Swa
 const storageKey = "course-compass-ai-learning-path";
 // The retired generic questionnaire stored its answers here; they are removed on load.
 const retiredQuestionnaireKey = "course-compass-ai-learning-path-questionnaire";
-const levelStyles: Record<string, string> = { 入門: "bg-[var(--surface-2)]", 有基礎: "bg-[#e8f1e4] dark:bg-[#26361f]", 進階: "bg-[#e4ecf6] dark:bg-[#1f2d3f]" };
 const semesterChoices = [1, 2, 3, 4, 5, 6, 7, 8];
 const creditChoices = [3, 6, 9, 12, 15, 18];
 const priorityLabels = ["", "核心", "重要", "延伸"];
@@ -118,7 +127,9 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState<"" | "analyzing" | "planning">("");
   // Step one is done and the AI has questions: the dialog shows them until the student answers or skips.
-  const [pending, setPending] = useState<StageOneReply | null>(null);
+  const [pending, setPending] = useState<(StageOneReply & { ctx: RunContext }) | null>(null);
+  const [decision, setDecision] = useState<Decision | null>(null);
+  const [lastRun, setLastRun] = useState<RunContext | null>(null);
   const [answers, setAnswers] = useState<SkillAnswers>({});
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<SavedLink | null>(null);
@@ -139,6 +150,8 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     setManualLayout(layout);
     setSwaps(layout ? swapped : []);
     setSaved(link);
+    setDecision(null);
+    setLastRun(null);
   };
   const fetchSaved = async (id: string) => {
     const response = await fetch("/api/learning-path/saved/" + encodeURIComponent(id));
@@ -290,17 +303,36 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   };
   const fail = (caught: unknown) => setError(caught instanceof Error ? caught.message : "目前無法產生學習路徑，請稍後再試。");
 
-  // Step two: the signed step-one reply plus the answers (possibly none) become the path.
-  const build = async (reply: StageOneReply, given: SkillAnswers) => {
+  // Step two: the signed step-one reply plus the answers (possibly none) become the path. When the AI
+  // decided to extend, the response only carries the new courses and the whole new layout; the
+  // courses that were already on the path are taken from the state it was generated from.
+  const build = async (reply: StageOneReply & { ctx: RunContext }, given: SkillAnswers) => {
+    const { ctx } = reply;
     setPending(null);
     setLoading("planning");
     setError("");
     try {
-      const data = await post<AiPathResult>("/api/learning-path/ai", {
-        goal: goal.trim(), semesters, creditCap, school: "NCCU", skillsToken: reply.token, answers: given,
+      const data = await post<AiPathResponse>("/api/learning-path/ai", {
+        goal: ctx.prompt, semesters: ctx.semesters, creditCap: ctx.creditCap, school: "NCCU", skillsToken: reply.token, answers: given,
       });
-      discardManual();
-      setResult(data);
+      const { extension, mode, modeReason, ...path } = data;
+      if (extension && ctx.base) {
+        const existing = new Map(applySwaps(ctx.base.result.courses, ctx.base.swaps).map((course) => [course.id, course]));
+        const kept = extension.baseCourseIds.map((id) => existing.get(id));
+        if (kept.some((course) => !course)) throw new Error("目前的路徑在產生期間有變動，請重新產生。");
+        setResult({ ...path, courses: [...kept as PathCourse[], ...path.courses], answers: [...(ctx.base.result.answers ?? []), ...(path.answers ?? [])] });
+        setSemesters(path.semesters);
+        setCreditCap(path.creditCap);
+        setManualLayout(extension.layout);
+        setSwaps([]);
+        setSaved(ctx.base.saved);
+        setDecision({ mode: "extend", reason: modeReason ?? "", forced: Boolean(ctx.forced), added: extension.addedCount, overflow: extension.overflowCount, notes: extension.notes });
+      } else {
+        discardManual();
+        setResult(path);
+        setDecision(ctx.base ? { mode: mode ?? "replace", reason: modeReason ?? "", forced: Boolean(ctx.forced) } : null);
+      }
+      setLastRun(ctx.base ? ctx : null);
     } catch (caught) {
       fail(caught);
     } finally {
@@ -309,21 +341,38 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   };
 
   // Step one: skills and, only when the transcript cannot settle a level, a few questions about this goal.
-  const generate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (loading || goal.trim().length < 2 || !confirmDiscard()) return;
+  // With a path on screen it also sends that path, and the AI decides whether to extend it or replace it.
+  const run = async (ctx: RunContext) => {
     setLoading("analyzing");
     setError("");
     try {
-      const reply = await post<StageOneReply>("/api/learning-path/ai/skills", { goal: goal.trim(), school: "NCCU" });
-      if (!reply.questions.length) return await build(reply, {});
+      const { base } = ctx;
+      const current = base && base.result.courses.length ? {
+        goal: base.result.goal, startTerm: base.result.startTerm, layout: base.layout,
+        skills: base.result.skills.map(({ name, keywords, priority, level, levelBasis }) => ({ name, keywords, priority, level, levelBasis })),
+      } : undefined;
+      const reply = await post<StageOneReply>("/api/learning-path/ai/skills", {
+        goal: ctx.prompt, school: "NCCU", ...(current ? { current } : {}), ...(current && ctx.forced ? { mode: ctx.forced } : {}),
+      });
+      const next = { ...reply, ctx: current ? ctx : { ...ctx, base: null } };
+      if (!reply.questions.length) return await build(next, {});
       setAnswers({});
-      setPending(reply);
+      setPending(next);
       setLoading("");
     } catch (caught) {
       fail(caught);
       setLoading("");
     }
+  };
+  const generate = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (loading || goal.trim().length < 2) return;
+    const base = result && layout ? { result, manualLayout, swaps, saved, layout } : null;
+    return run({ prompt: goal.trim(), base, semesters, creditCap });
+  };
+  // The other mode, on the same starting path and request.
+  const redo = (forced: PathMode) => {
+    if (!loading && lastRun) return run({ ...lastRun, forced });
   };
 
   const dragStart = ({ active }: DragStartEvent) => setActiveId(String(active.id));
@@ -372,13 +421,37 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         <p>說說你想做到什麼，AI 會從政大課程中挑課，再依先修、開課學期與學分上限排進接下來的學期。排好後可以自己拖曳調整順序。</p>
       </div>
     </div>
-    {signedIn && paths.length > 0 && <div className="mt-3 flex flex-wrap items-center gap-2 text-sm" aria-label="已儲存的學習路徑" data-saved-paths>
-      <span className="font-bold">已儲存：</span>
-      {paths.map((path) => <button key={path.id} type="button" onClick={() => void openSaved(path.id)} title={path.goal} aria-current={saved?.id === path.id}
-        className={"rounded-full border px-3 py-1 font-bold " + (saved?.id === path.id ? "border-[var(--nccu)] bg-[var(--surface-2)]" : "border-[var(--border)]")}>
-        {path.name}・{path.courseCount} 門</button>)}
-      <a className="font-bold underline" href={profileHref("paths")}>管理</a>
-    </div>}
+    <div className="mt-4 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm shadow-sm" data-save-card data-save-state={saveState} aria-label="儲存的學習路徑">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-extrabold">儲存的學習路徑{signedIn && paths.length > 0 && <span className="ml-2 font-normal text-[var(--subtle-text)]">{paths.length} 條</span>}</h3>
+        {signedIn && <a className="font-bold underline" href={profileHref("paths")}>管理</a>}
+      </div>
+      {!signedIn ? <div className="flex flex-wrap items-center gap-3">
+        <span>登入後可以把學習路徑存到帳號，之後隨時載入。{result && "目前的路徑只暫存在這台裝置。"}</span>
+        <Button type="button" size="sm" onClick={openSignIn}>登入後儲存</Button>
+      </div> : paths.length === 0 ? <p className="text-[var(--subtle-text)]">還沒有儲存的路徑。產生一條路徑後，可以存在這裡。</p>
+        : <ul className="grid max-h-52 gap-1.5 overflow-y-auto" aria-label="已儲存的路徑清單" data-saved-paths>
+          {paths.map((path) => <li key={path.id} className={"flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 " + (saved?.id === path.id ? "border-[var(--nccu)] bg-[var(--surface-2)]" : "border-[var(--border)]")}>
+            <span className="min-w-0 flex-1"><span className="font-bold">{path.name}</span>
+              <span className="ml-2 text-[var(--subtle-text)]">{path.courseCount} 門課・{path.semesters} 學期</span></span>
+            {saved?.id === path.id ? <span className="font-bold" aria-current="true">目前載入</span>
+              : <Button type="button" size="sm" variant="outline" onClick={() => void openSaved(path.id)}>載入</Button>}
+          </li>)}
+        </ul>}
+      {signedIn && result && <div className="flex flex-wrap items-center gap-3 border-t border-[var(--border)] pt-3">
+        <span className="font-bold" role="status">
+          {saveState === "unsaved" ? "目前的路徑尚未儲存，只暫存在這台裝置。"
+            : saveState === "saved" ? "已儲存「" + saved?.name + "」"
+              : "「" + saved?.name + "」有尚未儲存的變更"}
+        </span>
+        {saveState === "unsaved" && <input value={saveName} maxLength={80} onChange={(event) => setSaveName(event.target.value)} aria-label="學習路徑名稱"
+          placeholder="路徑名稱（選填，預設為目標與日期）" className="min-w-48 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2" />}
+        {saveState === "unsaved" && <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "儲存中…" : "儲存"}</Button>}
+        {saveState === "dirty" && <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "更新中…" : "更新"}</Button>}
+        {(saveState === "dirty" || saveState === "saved") && <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => savePath(true)}>另存新路徑</Button>}
+      </div>}
+      {saveMessage && <p className="text-[var(--subtle-text)]" role="status">{saveMessage}</p>}
+    </div>
     <form className="mt-4 grid gap-3" onSubmit={generate}>
       <label className="grid gap-1.5 text-sm font-bold">
         學習目標
@@ -402,9 +475,10 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         <button type="submit" disabled={Boolean(loading) || goal.trim().length < 2}
           className="flex items-center gap-2 rounded-xl bg-[var(--nccu)] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
           {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-          {loading === "analyzing" ? "分析目標中…" : loading ? "規劃中…" : result ? "重新產生" : "產生路徑"}
+          {loading === "analyzing" ? "分析目標中…" : loading ? "規劃中…" : result ? "產生" : "產生路徑"}
         </button>
       </div>
+      {result && <p className="text-sm text-[var(--subtle-text)]" data-generate-hint>畫面上已有一條路徑：AI 會讀目前的路徑和你輸入的內容，判斷是在它上面加課，還是換成全新的目標。</p>}
       {!signedIn ? <p className="text-sm">未登入時不會排除已修過的課。<button type="button" className="font-bold underline" onClick={openTranscript}>登入並匯入成績</button>可以讓推薦更準。</p>
         : !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<a className="font-bold underline" href={profileHref("transcripts")}>到個人檔案匯入成績</a></p>}
     </form>
@@ -414,11 +488,21 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
       {pending && <QuestionDialog reply={pending} answers={answers} setAnswers={setAnswers} onSubmit={(given) => build(pending, given)} />}
     </Dialog>
     {result && plan && layout && <>
+      {decision && <div className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-sm" data-mode-decision={decision.mode} role="status">
+        <span className="min-w-0 flex-1">
+          <span className="font-bold">{decision.forced ? "已改用：" : "AI 判斷："}{decision.mode === "extend" ? "延伸既有路徑" : "換新目標，整條重排"}</span>
+          {decision.reason && !decision.forced && "（原因：" + decision.reason + "）"}
+          {decision.mode === "extend" && <span>。新增 {decision.added} 門課{decision.overflow ? "，其中 " + decision.overflow + " 門排不下，放在延伸選修" : ""}；原有的課和你調整過的位置都沒有動。</span>}
+          {decision.mode === "extend" && decision.notes?.map((note) => <span key={note} className="block text-[var(--subtle-text)]">{note}</span>)}
+        </span>
+        {lastRun && <Button type="button" size="sm" variant="outline" disabled={Boolean(loading)} onClick={() => redo(decision.mode === "extend" ? "replace" : "extend")}>
+          {decision.mode === "extend" ? "改成換新目標重做" : "改成延伸既有路徑重做"}</Button>}
+      </div>}
       <div className="mt-4 flex flex-wrap gap-2" aria-label="需要的能力">
         {result.skills.map((skill) => <div key={skill.name} className="grid gap-1" data-skill={skill.name}>
           <span className="rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-3 py-1 text-sm font-bold">
             {skill.name} · {priorityLabels[skill.priority]}
-            {skill.level && <span className={"ml-2 rounded-full border border-[var(--border)] px-2 py-0.5 text-xs " + levelStyles[skill.level]} title={skill.levelBasis}>目前：{skill.level}</span>}
+            {skill.level && <span className="level-chip ml-2 rounded-full border px-2 py-0.5 text-xs font-bold" data-level={skill.level} title={skill.levelBasis}>目前：{skill.level}</span>}
           </span>
           {skill.level && skill.levelBasis && <span className="px-2 text-xs text-[var(--subtle-text)]">{skill.levelBasis}</span>}
         </div>)}
@@ -427,24 +511,6 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         {result.transcript.excludedCourses > 0 && "・已排除 " + result.transcript.excludedCourses + " 門修過的課"}。調整學期數或學分上限會直接重排，不會重新呼叫 AI。</p>
       {(result.skipped ?? result.satisfiedGroups ?? []).length > 0 && <p className="text-sm" data-skipped>
         因為你已經修過相同或相近的課而略過：{(result.skipped ?? result.satisfiedGroups ?? []).map(({ title, takenTitles }) => title + "（已修 " + takenTitles.join("、") + "）").join("；")}。</p>}
-      <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-sm" data-save-state={saveState} aria-label="儲存學習路徑">
-        <span className="font-bold" role="status">
-          {saveState === "guest" ? "尚未儲存：登入後才能存到你的帳號，目前只暫存在這台裝置。"
-            : saveState === "unsaved" ? "尚未儲存，目前只暫存在這台裝置。"
-              : saveState === "saved" ? "已儲存「" + saved?.name + "」"
-                : "「" + saved?.name + "」有尚未儲存的變更"}
-        </span>
-        {saveState === "unsaved" && <input value={saveName} maxLength={80} onChange={(event) => setSaveName(event.target.value)} aria-label="學習路徑名稱"
-          placeholder="路徑名稱（選填，預設為目標與日期）" className="min-w-48 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2" />}
-        {saveState === "guest" && <Button type="button" size="sm" onClick={openSignIn}>登入後儲存</Button>}
-        {saveState === "unsaved" && <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "儲存中…" : "儲存"}</Button>}
-        {saveState === "dirty" && <>
-          <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "更新中…" : "更新"}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => savePath(true)}>另存新路徑</Button>
-        </>}
-        {saveState !== "guest" && <a className="font-bold underline" href={profileHref("paths")}>我的學習路徑</a>}
-        {saveMessage && <span className="w-full text-[var(--subtle-text)]" role="status">{saveMessage}</span>}
-      </div>
       <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-[var(--subtle-text)]">用課程左邊的把手拖曳，可調整學期內順序、換學期，或移進移出延伸選修；鍵盤可按空白鍵拿起、方向鍵移動。</span>
         {manualLayout && <button type="button" onClick={discardManual}
