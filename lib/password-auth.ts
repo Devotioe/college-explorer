@@ -10,6 +10,7 @@ export const SESSION_COOKIE = "course_compass_session";
 const SCRYPT_VERSION = "scrypt-v1$";
 const SCRYPT_OPTIONS = { N: 2 ** 14, r: 8, p: 5, maxmem: 32 * 1024 * 1024 };
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
+const UNKNOWN_USER_SALT = new Uint8Array(16);
 
 export type PasswordUser = { id: string; email: string; displayName: string };
 
@@ -84,7 +85,11 @@ export async function authenticatePasswordUser(emailInput: string, password: str
   const email = normalizeEmail(emailInput);
   const row = await getDatabase().prepare("SELECT id, email, display_name AS displayName, password_salt AS passwordSalt, password_hash AS passwordHash, password_iterations AS passwordIterations FROM password_users WHERE email = ? LIMIT 1")
     .bind(email).first<PasswordUser & { passwordSalt: string; passwordHash: string; passwordIterations: number }>();
-  if (!row) return null;
+  if (!row) {
+    // 找不到帳號時也跑一次同樣成本的 scrypt，讓回應時間不會透露這個 Email 有沒有註冊。
+    await derivePassword(password, UNKNOWN_USER_SALT);
+    return null;
+  }
   const salt = fromBase64Url(row.passwordSalt);
   const candidate = row.passwordHash.startsWith(SCRYPT_VERSION)
     ? await derivePassword(password, salt)
