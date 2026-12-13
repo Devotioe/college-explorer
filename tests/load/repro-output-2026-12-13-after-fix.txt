@@ -1,0 +1,24 @@
+== 準備：確認本機課程完整 ==
+GET /api/courses/bootstrap -> {"imported":4804,"total":4804,"sourceRecords":3043,"done":true}
+課程總數 4804，其中政大 2451
+
+== 問題 2：不用登入就能清掉政大課程（已修正：課程改在部署時匯入，訪客不能寫入）==
+$ curl -X POST http://127.0.0.1:8787/api/courses/bootstrap -d '{"cursor":0}'   # 沒有 cookie、沒有任何登入資訊
+HTTP 405
+之後課程總數 4804，其中政大 2451
+
+== 問題 1：多人在課程資料不完整時同時開首頁（已修正：首頁只讀）==
+local catalogue left incomplete
+課程資料不完整時總數 4605
+30 次開首頁的狀態查詢後總數 4605（不變），狀態 {"imported":0,"total":4804,"sourceRecords":3043,"done":false}
+local catalogue restored from the course seed migrations
+重新套用課程資料 migration（等於重新部署）後總數 4804
+== 問題 3：AI 學習路徑不用登入就會走到呼叫 OpenAI 的步驟 ==
+$ curl -X POST http://127.0.0.1:8787/api/learning-path/ai -d '{"goal":"我想做 APP"}'   # 沒有 cookie
+{"error":"AI 學習路徑尚未設定 OPENAI_API_KEY，請在 .dev.vars 或 Worker secret 加上金鑰。","code":"AI_NOT_CONFIGURED"}
+HTTP 503
+對照組：需要登入的 OCR 路由
+{"error":"請先登入後再辨識成績單"}
+HTTP 401
+說明：本機沒有 OPENAI_API_KEY，所以停在 503 AI_NOT_CONFIGURED；它沒有先回 401，代表路由不檢查登入。
+有金鑰時會接著呼叫 OpenAI 兩次（見報告引用的程式行號），這部分沒有實際呼叫。
