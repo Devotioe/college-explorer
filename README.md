@@ -10,7 +10,7 @@
 - 呈現基礎、進階及跨領域課程之間的關係。
 - 集中探索不同學校與系所的課程資訊。
 - 讓推薦結果附帶可理解的原因，而不只是一個分數。
-- 保存個人推薦地圖，協助後續學習規劃。
+- 保存 AI 學習路徑（`ai_learning_paths`），協助後續學習規劃。
 
 ## Current MVP
 
@@ -24,7 +24,7 @@
 - 瀏覽器端的課程收藏清單
 - 亮色／暗色主題與響應式版面
 - Cloudflare D1 課程資料與分批 bootstrap
-- 使用網站 Email 帳號儲存、載入、改名及刪除 AI 學習路徑（含手動排序與換課），個人檔案的「我的學習路徑」集中管理；舊的「課程地圖」儲存仍在
+- 使用網站 Email 帳號儲存、載入、改名及刪除 AI 學習路徑（含手動排序與換課），個人檔案的「我的學習路徑」集中管理
 - Email／密碼註冊、登入與安全工作階段（scrypt、相容既有 PBKDF2 帳號、HttpOnly cookie）
 - 在瀏覽器直接匯入政大 `exportStudentData.json`，用同一個核對畫面確認後儲存課程
 - 政大成績單 PDF／圖片 OCR、上下學期成績並排核對與保存
@@ -32,7 +32,7 @@
 - 課程詳情優先顯示課程簡介與學習成效重點，可展開原文
 - 政大開課班次按學期列出完整課號、教師、授課語言與時間，並可用班次課號搜尋
 - 政大課程詳情依教師整理多篇 Dcard 修課心得，顯示教學、作業、評量、修課建議和原文連結
-- 課程、開課班次、主題與推薦地圖的 Drizzle schema/migrations
+- 課程、開課班次、主題與 AI 學習路徑的 Drizzle schema/migrations
 
 目前課程探索資料共 4,804 門：清大 2,353 門、政大 2,451 門。清大基本課表來自校方每日更新的開放 JSON，並以 NTHUMods 公開索引補充 1,872 門可取得的課程大綱；政大資料則包含歷年代表課程、簡介、目標與大綱連結。Dcard 評價覆蓋率與配對結果見 `data/dcard/processed/quality-report.json`。
 
@@ -78,19 +78,17 @@ flowchart LR
     COURSES["/api/courses<br/>/api/courses/:id<br/>/api/courses/bootstrap"]
     SEM["/api/semantic-search<br/>lib/course-recommendations.ts"]
     AUTH["/api/auth/*<br/>lib/password-auth.ts"]
-    MAPS["/api/maps*<br/>app/api/maps/owner.ts"]
     OCR["/api/ocr/transcript<br/>/api/ocr/transcript/course-titles"]
     TRANS["/api/transcripts*<br/>lib/transcript-library.ts"]
     DATA[("data/*.json 快照<br/>course-seed、offerings、<br/>continuations、curricula、Dcard…")]
   end
 
-  D1[("Cloudflare D1<br/>courses、course_offerings、course_topics、<br/>password_users、password_sessions、<br/>recommendation_maps、transcript_*")]
+  D1[("Cloudflare D1<br/>courses、course_offerings、course_topics、<br/>password_users、password_sessions、<br/>transcript_*")]
   OPENAI["OpenAI Responses API"]
 
   UI -->|fetch| COURSES
   UI -->|有查詢字串時| SEM
   UI --> AUTH
-  UI --> MAPS
   UI --> TRANS
   UI <--> LS
   TR -->|每頁影像| PRE --> PY
@@ -101,7 +99,6 @@ flowchart LR
   COURSES -.->|詳情補充| DATA
   SEM --> DATA
   AUTH --> D1
-  MAPS --> D1
   TRANS --> D1
   TRANS -.-> DATA
   OCR --> OPENAI
@@ -119,7 +116,6 @@ app/
     courses/                課程列表、詳情、seed 匯入 bootstrap
     semantic-search/        自然語言概念檢索
     auth/                   註冊、登入、登出、目前使用者
-    maps/                   個人推薦地圖
     ocr/transcript/         成績單 OCR 與課名校正
     transcripts/            已確認成績單的保存、清單與管理
 components/                 課程比較、課表、學習路徑／系定必修、成績單對話框
@@ -137,7 +133,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 
 ### 前端
 
-- `app/page.tsx` 是單一 client component，用 `useState` 管理 `view`（`discover`、`map`、`favorites`、`plan`），沒有另外的狀態管理或路由函式庫。`/?view=map` 開啟學習路徑（AI 路徑與已儲存的路徑）。「探索」有兩種方式，`exploreMode` 為 `list`（課程列表）或 `map`（課程地圖：目標課、官方先修與後續課程、系定必修、課程地圖的儲存）；`/?mode=map` 直接開啟探索的課程地圖，`/?mode=map&map=<id>` 另外載入一筆已儲存的課程地圖，課程詳情的「設為學習地圖目標」也會切到這裡。以前放在學習路徑頁上方的課程地圖已搬到探索，舊的 `/?view=map` 連結仍可用，只是不再顯示課程地圖。
+- `app/page.tsx` 是單一 client component，用 `useState` 管理 `view`（`discover`、`map`、`favorites`、`plan`），沒有另外的狀態管理或路由函式庫。`/?view=map` 開啟學習路徑（AI 路徑與已儲存的路徑）。「探索」有兩種方式，`exploreMode` 為 `list`（課程列表）或 `map`（課程地圖：目標課、官方先修與後續課程、系定必修）；`/?mode=map` 直接開啟探索的課程地圖，舊的 `?map=<id>` 連結（已儲存的課程地圖已移除）只會開啟課程地圖，課程詳情的「設為學習地圖目標」也會切到這裡。以前放在學習路徑頁上方的課程地圖已搬到探索，舊的 `/?view=map` 連結仍可用，只是不再顯示課程地圖。
 - 課程資料透過 `hooks/use-course-catalog.ts` 取得：
   - `useCourseCatalogBootstrap`：呼叫 `/api/courses/bootstrap`，必要時分批把 seed 匯入 D1。
   - `useCourseDiscovery`：探索頁分頁查詢。有查詢字串時先呼叫 `POST /api/semantic-search`，沒有結果或失敗時改用 `GET /api/courses?q=`。
@@ -155,7 +151,6 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `POST /api/semantic-search` | 自然語言概念檢索，回傳命中來源片段 | `data/course-seed.json` |
 | `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
 | `GET\|POST /api/learning-path/saved`、`GET\|PATCH\|DELETE /api/learning-path/saved/:id` | 已儲存的 AI 學習路徑：列表、建立、開啟、改名／儲存修改、刪除（全部限本人，未登入回 401） | D1 `ai_learning_paths` |
-| `GET\|POST /api/maps`、`PATCH\|DELETE /api/maps/:id` | 個人推薦地圖 | D1 |
 | `POST /api/learning-path/ai` | AI 學習路徑：拆解目標、檢索候選課、挑課並排學期（登入時排除已修課） | OpenAI + `data/course-seed.json` + D1 成績單 |
 | `POST /api/learning-path/ai/skills` | AI 學習路徑第一步：拆解目標、判斷程度，並針對不確定的能力產生問卷（回傳簽章 token） | OpenAI + D1 成績單 |
 | `POST /api/ocr/transcript` | 成績單方向判斷與課程欄位 OCR（需登入） | OpenAI + 政大課程目錄 |
@@ -167,7 +162,6 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 補充：
 
 - 語意搜尋並非 embedding 或 LLM，而是 `lib/course-recommendations.ts` 內建的中英文概念與別名規則加權比對。
-- 地圖的擁有者由 `app/api/maps/owner.ts` 決定：優先使用 Email 帳號（`password:<id>`），否則沿用舊的 ChatGPT 身分。
 - `POST /api/courses/bootstrap` 沒有管理權限限制（見「Current limitations」）。
 
 ### 資料
@@ -180,7 +174,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `course_offerings` | seed 內的開課資訊（學期、班次、教師、語言、時間） |
 | `course_topics` | 課程與主題對照 |
 | `password_users`、`password_sessions` | Email 帳號（PBKDF2 雜湊）與工作階段（HttpOnly cookie `course_compass_session`） |
-| `recommendation_maps` | 個人推薦地圖，內容以 JSON 字串存在 `payload` |
+| `recommendation_maps` | 舊的個人推薦地圖資料。課程地圖已不再儲存，這張表保留但不再使用（不刪除，也不改既有 migration） |
 | `ai_learning_paths` | 已儲存的 AI 學習路徑：名稱、目標、學期數、學分上限、課程數、完整結果 JSON（含手動排序 `manualLayout` 與換課 `swaps`）、建立／更新時間；隨帳號刪除而刪除 |
 | `transcript_uploads`、`transcript_course_rows` | 已確認的成績單（檔名、本科系、入學年度）與其課程列（學期、課名、課號、學分、成績） |
 | `transcript_analysis_sources` | 每位使用者目前用來分析的成績單 |
@@ -251,8 +245,6 @@ python -m unittest discover -s tests -p 'test_*.py'
 - `GET /api/courses`：課程分頁、搜尋與條件篩選
 - `GET /api/courses/:id`：課程詳情、簡介與學習成效重點，以及通過配對檢查的政大 Dcard 教師心得
 - `GET|POST /api/courses/bootstrap`：查詢及分批匯入 seed
-- `GET|POST /api/maps`：取得及建立個人推薦地圖
-- `PATCH|DELETE /api/maps/:id`：改名及刪除個人推薦地圖
 - `GET|POST /api/learning-path/saved`、`GET|PATCH|DELETE /api/learning-path/saved/:id`：已儲存的 AI 學習路徑（只處理目前登入者自己的資料）
 - `POST /api/semantic-search`：用公開課程資料中的課名、標籤、完整簡介及目標／大綱檢索，依命中概念和欄位排序並回傳來源片段
 - `POST /api/auth/register|login|logout`、`GET /api/auth/me`：帳號與登入工作階段
@@ -345,12 +337,6 @@ npm run dev
 | `OCR 的 OpenAI API 額度已用完` | 檢查建立金鑰的 OpenAI API 專案所屬組織的帳務與額度。 |
 
 部署到線上時，在 Cloudflare Worker 的 **Secrets** 另外設定 `OPENAI_API_KEY`。本機 `.dev.vars` 用於本機開發。
-
-地圖優先使用網站 Email 帳號的工作階段。以 ChatGPT 身分保存的舊地圖，在只使用原身分登入時仍可存取。本機可開啟以下路徑模擬舊有的 ChatGPT 登入：
-
-```text
-/signin-with-chatgpt?return_to=/
-```
 
 ### 更新清大資料
 
@@ -450,7 +436,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 儲存與管理：產生結果下方有一列儲存狀態。登入後按「儲存」會把目前的路徑（包含手動排序、換掉的課、學期數與學分上限）存進 `ai_learning_paths`，名稱預設是「目標 · 日期」，也可以先自己命名；已儲存的路徑有改動時顯示「有尚未儲存的變更」，可「更新」原本那條或「另存新路徑」。未登入時顯示「尚未儲存」並提示登入。localStorage（`course-compass-ai-learning-path`）只當作尚未儲存的草稿，會記住它對應的已儲存路徑。每位使用者最多 30 條，單條結果上限 400,000 字元。管理在 `/profile#paths`（見下方）；「開啟」會連到 `/?view=map&path=<id>`，把儲存的路徑載入學習路徑頁，若目前有未儲存的內容會先詢問。API：`/api/learning-path/saved`（伺服端用 `lib/ai-learning-path-saved.ts` 驗證並只保留已知欄位，每個查詢都限定在目前登入的使用者）。
 - 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
 - 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`、`tests/ai-learning-path-questions.test.mjs`、`tests/ai-learning-path-saved.test.mjs`、`tests/saved-paths-api.test.mjs`（需要執行中的伺服器與兩個帳號，環境變數 SAVED_PATHS_API_BASE、SAVED_PATHS_USER_A、SAVED_PATHS_USER_B 為 email:password，沒設定就略過）（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、程度、針對目標的問題驗證與套用、token 簽章）。
-- 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果不會存進 `recommendation_maps`，而是存在 `ai_learning_paths`（見下一條）。
+- 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果存在 `ai_learning_paths`（見下一條）。
 
 ## 個人檔案與帳號選單
 
@@ -460,9 +446,9 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
   - 成績單：開啟原本的上傳視窗（JSON 優先，OCR 備援），並列出所有成績單，可設為「使用中」（`PATCH /api/transcripts/:id`）、查看分析（`/transcripts/:id`）或刪除。AI 學習路徑與課程地圖讀取的是使用中的那份。
   - 我的修課紀錄：上方是完整的成績單分析（吉祥物結果、系所修課分布、科目與對應系所），與 `/transcripts/:id` 共用 `components/transcript-result.tsx`；下方是使用中成績單依學期分組的修課紀錄，含學分、成績、狀態與每學期／總計的修習學分、實得學分、加權平均（`lib/profile-records.ts`）。舊連結 `#mascot` 會開啟這個分頁。
   - 吉祥物只看修課紀錄的系所分布，不看本系：單一系所領先時顯示它的吉祥物；多個系所並列最多時，並列系所的吉祥物圖並排顯示（`profileMascots`）。
-  - 我的學習路徑（`#paths`，`components/saved-paths-panel.tsx`）：列出已儲存的 AI 學習路徑，顯示名稱、目標、學期數、課程數與更新時間；可「開啟」（到學習路徑頁載入並繼續編輯）、「重新命名」與「刪除」（會先確認）。下方的「課程地圖」區列出舊的課程地圖儲存（`recommendation_maps`），可開啟（到探索的課程地圖）或刪除，沒有舊資料時不顯示。
+  - 我的學習路徑（`#paths`，`components/saved-paths-panel.tsx`）：列出已儲存的 AI 學習路徑，顯示名稱、目標、學期數、課程數與更新時間；可「開啟」（到學習路徑頁載入並繼續編輯）、「重新命名」與「刪除」（會先確認）。課程地圖不再儲存，這個分頁只管理 AI 學習路徑。
   - 未登入時顯示登入提示。
-- 首頁只留一個小連結：探索「課程地圖」上方的「管理成績單」與 AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
+- 探索的課程地圖上方原本的「管理成績單」與「分析來源」已移除；成績單的上傳與管理在個人檔案與頭像選單。首頁只留一個小連結：AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
 
 ## Current limitations
 

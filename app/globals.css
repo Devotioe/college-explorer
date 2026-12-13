@@ -139,14 +139,6 @@ button { cursor: pointer; }
 .relation-row { display: flex; width: 100%; align-items: center; gap: .65rem; border: 1px solid rgb(23 33 31 / 7%); border-radius: 14px; background: #fafbf9; padding: .7rem; transition: .18s; }
 .relation-row:hover { border-color: rgb(23 33 31 / 18%); background: white; transform: translateX(2px); }
 .relation-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; }
-.map-savebar { border-color: var(--border); background: var(--surface); }
-.map-name-input { border-color: var(--border); background: var(--surface-2); color: var(--foreground); }
-.save-map-button { background: linear-gradient(135deg, #8b6aa3, #7580c5); color: white; }
-.history-button { border-color: var(--border); background: var(--surface-2); color: var(--foreground); }
-.saved-map-row { border-color: var(--border); background: var(--surface-2); }
-.mini-action { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 9px; color: var(--subtle-text); }
-.mini-action:hover { background: var(--surface); color: var(--foreground); }
-.mini-action.danger:hover { color: #d84d3f; }
 
 html[data-theme="dark"] .app-shell header nav,
 html[data-theme="dark"] .app-shell aside,
@@ -578,7 +570,6 @@ html[data-theme="dark"] .plan-conflict-label { color: #ff98a6; }
 .study-profile-counts section > p { margin-top: 7px; color: var(--subtle-text); font-size: .76rem; }
 .study-profile-counts dl > div { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px solid var(--border); padding-block: 7px; font-size: .76rem; }
 .study-profile-counts dd { flex: none; color: var(--subtle-text); font-weight: 750; }
-.confirm-delete { width: auto; padding: 0 .45rem; font-size: .62rem; font-weight: 900; }
 
 @media (max-width: 760px) {
   .learning-graph { grid-template-columns: minmax(0, 1fr); gap: 12px; border-radius: 16px; }

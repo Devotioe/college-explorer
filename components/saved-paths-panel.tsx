@@ -7,11 +7,7 @@ import { formatPathTime, type SavedPathMeta } from "../lib/ai-learning-path-save
 
 // 我的學習路徑: the signed-in user's saved AI paths. Opening one goes to the learning path view
 // ("/?view=map&path=<id>"), which loads it for viewing and editing.
-type SavedMap = { id: string; name: string; updatedAt: string };
-
 export function SavedPathsPanel() {
-  // The older course-map saves (target course + comparison, /api/maps); opening one goes to 探索 > 課程地圖.
-  const [maps, setMaps] = useState<SavedMap[]>([]);
   const [paths, setPaths] = useState<SavedPathMeta[] | null>(null);
   const [message, setMessage] = useState("");
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
@@ -32,22 +28,8 @@ export function SavedPathsPanel() {
         }
       }
     });
-    queueMicrotask(async () => {
-      try {
-        const response = await fetch("/api/maps", { signal: controller.signal });
-        const data = await response.json().catch(() => null) as { maps?: SavedMap[] } | null;
-        if (response.ok && data?.maps) setMaps(data.maps);
-      } catch { /* the old course maps are optional here */ }
-    });
     return () => controller.abort();
   }, []);
-
-  const removeMap = async (map: SavedMap) => {
-    if (!window.confirm("確定要刪除課程地圖「" + map.name + "」嗎？這個動作無法復原。")) return;
-    const response = await fetch("/api/maps/" + encodeURIComponent(map.id), { method: "DELETE" }).catch(() => null);
-    if (response?.ok) setMaps((current) => current.filter(({ id }) => id !== map.id));
-    else setMessage("刪除失敗，請稍後再試。");
-  };
 
   const rename = async (id: string, name: string) => {
     if (!name.trim()) return;
@@ -114,21 +96,5 @@ export function SavedPathsPanel() {
           </div>
         </li>)}
       </ul>}
-    {maps.length > 0 && <>
-      <h3 className="mt-6 text-base font-bold">課程地圖</h3>
-      <p className="mt-1 text-sm">在探索的「課程地圖」儲存的目標課與比較課程。</p>
-      <ul className="profile-transcripts mt-3" aria-label="已儲存的課程地圖">
-        {maps.map((map) => <li key={map.id} data-map-id={map.id}>
-          <div className="min-w-0">
-            <strong className="block truncate" title={map.name}>{map.name}</strong>
-            <span className="text-xs text-[var(--subtle-text)]">更新於 {formatPathTime(new Date(map.updatedAt).getTime())}</span>
-          </div>
-          <div className="profile-transcript-actions">
-            <a href={"/?mode=map&map=" + encodeURIComponent(map.id)}>開啟</a>
-            <button type="button" className="profile-delete" onClick={() => void removeMap(map)}><Trash2 size={13} aria-hidden="true" /> 刪除</button>
-          </div>
-        </li>)}
-      </ul>
-    </>}
   </section>;
 }
