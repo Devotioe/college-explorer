@@ -1,0 +1,1 @@
+ALTER TABLE `password_users` ADD `home_school` text DEFAULT 'NCCU' NOT NULL;

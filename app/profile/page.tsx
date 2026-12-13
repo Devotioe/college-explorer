@@ -12,6 +12,6 @@ export default async function ProfilePage() {
   const user = await getCurrentPasswordUser().catch(() => null);
   const library = user ? await readTranscriptLibrary(user.id).catch(() => null) : null;
   return <ProfileView
-    initialUser={user ? { id: user.id, email: user.email, displayName: user.displayName } : null}
+    initialUser={user ? { id: user.id, email: user.email, displayName: user.displayName, homeSchool: user.homeSchool } : null}
     initialLibrary={library ? JSON.parse(JSON.stringify(library)) : null} />;
 }

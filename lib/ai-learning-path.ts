@@ -2,6 +2,7 @@
 // retrieved candidate list. Everything here is deterministic so it can be unit-tested
 // and rerun on the client when the user changes the number of semesters.
 
+import type { School } from "./home-school";
 import type { PathLayout } from "./ai-learning-path-layout";
 
 export type PathTermKind = "fall" | "spring" | "either" | "unknown";
@@ -26,11 +27,11 @@ export type PathSelection = {
 // A course that can take the place of a path course (similar content). It carries what the
 // card needs and what a swap needs to turn it into a path course.
 export type PathAlternative = {
-  id: string; code: string; title: string; credits: number; department: string; level?: string;
+  id: string; school?: School; code: string; title: string; credits: number; department: string; level?: string;
   term: PathTermKind; note: string; notes: string[]; dependsOn: string[];
 };
 export type PathCourse = {
-  id: string; code: string; title: string; credits: number; department: string; level?: string;
+  id: string; school?: School; code: string; title: string; credits: number; department: string; level?: string;
   skill: string; reason: string; orderReason?: string; priority: number; dependsOn: string[]; term: PathTermKind; notes: string[];
   alternatives?: PathAlternative[];
 };
@@ -94,6 +95,16 @@ export const skillPlanInstructions = [
   "mode 與 mode_reason：只有輸入附有「目前的學習路徑」時才需要判斷；沒有時 mode 填 replace、mode_reason 填空字串。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
+
+// Appended to the stage-two instructions when courses from both schools are candidates. home and
+// other are the school names ("政大" / "清大"), each candidate carries its school.
+export function schoolSelectionInstructions(home: string, other: string) {
+  return [
+    "學生的本校是" + home + "，候選課程也包含外校（" + other + "）的課，每筆候選的 school 欄位標明所屬學校。",
+    "內容相近時優先選本校的課；只有外校的課明顯更適合這個目標、或本校沒有對應的課時，才選外校的課。不要為了湊外校課而挑課。",
+    "外校課程沒有開課學期資料（term 未知）時，視為每學期都可以修；reason 不用特別說明這點。",
+  ].join("\n");
+}
 
 // Appended to the stage-two instructions when the student extends a path that already exists.
 export const extendSelectionInstructions = [
@@ -380,17 +391,17 @@ export type CandidateCourse = { id: string; title: string; level?: string };
 // title (parallel sections from different departments) collapse into the best one.
 export function collectCandidates<T extends CandidateCourse>(
   skills: readonly PathSkill[], courses: ReadonlyMap<string, T>, search: (query: string) => readonly Ranked[],
-  { limit = 48, perKeyword = 12 }: { limit?: number; perKeyword?: number } = {},
+  { limit = 48, perKeyword = 12, weight }: { limit?: number; perKeyword?: number; weight?: (course: T) => number } = {},
 ) {
   const scores = new Map<string, { score: number; skills: Set<string> }>();
   for (const skill of skills) {
-    const weight = 4 - skill.priority;
+    const skillWeight = 4 - skill.priority;
     for (const keyword of [...new Set([skill.name, ...skill.keywords])]) {
       search(keyword).slice(0, perKeyword).forEach(({ id }, rank) => {
         const course = courses.get(id);
         if (!course) return;
         const entry = scores.get(id) ?? { score: 0, skills: new Set<string>() };
-        entry.score += weight * (1 / (rank + 1) + 0.25) * (course.level === "研究所" ? 0.5 : 1);
+        entry.score += skillWeight * (1 / (rank + 1) + 0.25) * (course.level === "研究所" ? 0.5 : 1) * (weight?.(course) ?? 1);
         entry.skills.add(skill.name);
         scores.set(id, entry);
       });
@@ -458,13 +469,16 @@ export const termKindLabels: Record<PathTermKind, string> = {
 
 // The next semester students can still plan for. NCCU's academic year starts in August
 // (ROC year = AD year - 1911). During the first semester (Aug-Jan) the next one is "-2".
-export function nextNccuTerm(now: Date) {
+export function nextAcademicTerm(now: Date) {
   const year = now.getFullYear();
   const month = now.getMonth() + 1;
   if (month >= 8) return { year: year - 1911, semester: 2 as const };
   if (month === 1) return { year: year - 1912, semester: 2 as const };
   return { year: year - 1911, semester: 1 as const };
 }
+
+// NCCU and NTHU share the ROC academic-year calendar, so one function serves both schools.
+export const nextNccuTerm = nextAcademicTerm;
 
 export function planTerms(start: { year: number; semester: 1 | 2 }, count: number): PathTerm[] {
   const terms: PathTerm[] = [];

@@ -5,6 +5,7 @@ import {
   currentPathInstructions, describeCurrentPath, isCompletedGrade, sanitizeCurrentPath, skillPlanInstructions, skillPlanSchema, titleKey, validateStageOne,
   type CurrentPath, type PathMode, type PathSkill, type SkillQuestion,
 } from "../../../../lib/ai-learning-path";
+import { parseIncludeOther, parseSchool, DEFAULT_HOME_SCHOOL, type School } from "../../../../lib/home-school";
 import { describeBackground, formatTakenBackground, type TakenRow } from "../../../../lib/ai-learning-path-profile";
 import { readStructuredOutput, stageSettings, type Stage } from "../../../../lib/ai-learning-path-models";
 import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
@@ -22,7 +23,7 @@ let catalogCache: { courses: Map<string, CatalogCourse>; index: ReturnType<typeo
 function buildCatalog() {
   const courses = new Map<string, CatalogCourse>();
   for (const { course, offerings } of seed.records) {
-    if (course.school !== "NCCU") continue;
+    if (!parseSchool(course.school)) continue;
     courses.set(course.id, {
       ...course, title: course.titleZh,
       teacher: [...new Set(offerings.map(({ teacher }: { teacher?: string | null }) => teacher).filter(Boolean))].join("・"),
@@ -122,6 +123,8 @@ export type TakenCourses = Awaited<ReturnType<typeof readTakenCourses>>;
 export type StageOnePayload = {
   goal: string; user: string; skills: PathSkill[]; questions: SkillQuestion[]; usage: TokenUsage[];
   mode: PathMode; modeReason: string; current?: CurrentPath;
+  // 本校 and the 納入外校課程 switch: signed so step two uses what step one was asked with.
+  homeSchool: School; includeOther: boolean;
 };
 
 export function forcedModeFrom(value: unknown): PathMode | undefined {
@@ -147,11 +150,15 @@ export async function parseGoalRequest(request: Request) {
   const goal = typeof body.goal === "string" ? body.goal.normalize("NFKC").trim() : "";
   const fail = (payload: Record<string, unknown>, status: number) => ({ ok: false as const, response: NextResponse.json(payload, { status }) });
   if (goal.length < 2 || goal.length > 300) return fail({ error: "請用 2 到 300 字描述你想學會什麼。" }, 400);
-  if (body.school && body.school !== "NCCU") return fail({ error: "AI 學習路徑目前只支援政大課程。", code: "SCHOOL_NOT_SUPPORTED" }, 400);
-  if (!env.OPENAI_API_KEY) {
+  // "school" is the student's home school; both NCCU and NTHU are supported, NCCU when omitted.
+  if (body.school !== undefined && body.school !== null && !parseSchool(body.school)) {
+    return fail({ error: "本校只能是政大（NCCU）或清大（NTHU）。", code: "SCHOOL_NOT_SUPPORTED" }, 400);
+  }
+  const homeSchool = parseSchool(body.school) ?? DEFAULT_HOME_SCHOOL;
+  const includeOther = parseIncludeOther(body.includeOtherSchool);  if (!env.OPENAI_API_KEY) {
     return fail({ error: "AI 學習路徑尚未設定 OPENAI_API_KEY，請在 .dev.vars 或 Worker secret 加上金鑰。", code: "AI_NOT_CONFIGURED" }, 503);
   }
-  return { ok: true as const, body, goal };
+  return { ok: true as const, body, goal, homeSchool, includeOther };
 }
 
 // Stage one: goal + what the student has taken -> skills with levels, plus the questions worth asking.

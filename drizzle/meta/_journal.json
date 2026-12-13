@@ -50,6 +50,13 @@
       "when": 1797147515681,
       "tag": "0006_ai_learning_paths",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797152618136,
+      "tag": "0007_home_school",
+      "breakpoints": true
     }
   ]
 }

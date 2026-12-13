@@ -8,7 +8,7 @@ import { forcedModeFrom, getCatalog, parseGoalRequest, readCurrentPath, readTake
 export async function POST(request: Request) {
   const parsed = await parseGoalRequest(request);
   if (!parsed.ok) return parsed.response;
-  const { goal, body } = parsed;
+  const { goal, body, homeSchool, includeOther } = parsed;
   const { courses } = getCatalog();
   const current = readCurrentPath(body.current, courses);
   if (current instanceof NextResponse) return current;
@@ -18,9 +18,9 @@ export async function POST(request: Request) {
   try {
     const { skills, questions, mode, modeReason } = await runStageOne(goal, taken, AbortSignal.timeout(120_000), usage, { current, forcedMode });
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
-    const payload: StageOnePayload = { goal, user: taken.userId, skills, questions, usage, mode, modeReason, ...(mode === "extend" && current ? { current } : {}) };
+    const payload: StageOnePayload = { goal, user: taken.userId, skills, questions, usage, mode, modeReason, homeSchool, includeOther, ...(mode === "extend" && current ? { current } : {}) };
     return NextResponse.json({
-      goal, skills, questions, mode, modeReason, token: await signToken(payload, signingSecret()),
+      goal, skills, questions, mode, modeReason, homeSchool, includeOther, token: await signToken(payload, signingSecret()),
       usage: summarizeUsage(usage), transcript: { signedIn: taken.signedIn, rows: taken.rows },
     });
   } catch (error) {

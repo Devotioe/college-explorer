@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import {
   DEFAULT_CREDIT_CAP, MAX_ALTERNATIVES, collectCandidates, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
-  nextNccuTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath,
-  applyAnswers, describeCurrentPath, extendLearningPath, extendSelectionInstructions, mergeSkills, titleKey, validateCourseSelection,
+  nextAcademicTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath,
+  applyAnswers, describeCurrentPath, extendLearningPath, extendSelectionInstructions, mergeSkills, schoolSelectionInstructions, titleKey, validateCourseSelection,
   type CurrentPath, type PathAlternative, type PathCourse, type PathMode, type PathSkill,
 } from "../../../../lib/ai-learning-path";
 import {
   buildBanList, buildTextStats, clusterSimilarCourses, courseGoalText, dropBannedCourses, mergePresetAlternatives, planCandidateSlots, type GroupCourse, type TextStats,
 } from "../../../../lib/ai-learning-path-groups";
 import { reconcileLayout } from "../../../../lib/ai-learning-path-layout";
+import { inSchoolScope, schoolNames, otherSchool, schoolScope, schoolWeight, parseSchool, type School } from "../../../../lib/home-school";
 import { skipFoundationCandidates } from "../../../../lib/ai-learning-path-profile";
 import { verifyToken } from "../../../../lib/ai-learning-path-token";
 import { recommendCourses } from "../../../../lib/course-recommendations";
@@ -17,15 +18,18 @@ import {
   type CatalogCourse, type StageOnePayload, type TokenUsage,
 } from "./shared";
 
-let goalStats: TextStats | undefined;
+// Text statistics for the similarity check, one per set of schools (NCCU-only paths keep their old numbers).
+const goalStatsByScope = new Map<string, TextStats>();
 
 export async function POST(request: Request) {
   const parsed = await parseGoalRequest(request);
   if (!parsed.ok) return parsed.response;
   const { body, goal } = parsed;
+  let homeSchool: School = parsed.homeSchool;
+  let includeOther = parsed.includeOther;
   const semesters = intInRange(body.semesters, 4, 1, 8);
   const creditCap = intInRange(body.creditCap, DEFAULT_CREDIT_CAP, 2, 25);
-  const start = typeof body.startTerm === "string" && parsePlanTerm(body.startTerm) || nextNccuTerm(new Date());
+  const start = typeof body.startTerm === "string" && parsePlanTerm(body.startTerm) || nextAcademicTerm(new Date());
 
   const { courses, index } = getCatalog();
   const taken = await readTakenCourses(courses);
@@ -33,7 +37,6 @@ export async function POST(request: Request) {
   // Without a token (a direct API call) the current path comes from the body; with one, from the token.
   const bodyCurrent = body.skillsToken === undefined ? readCurrentPath(body.current, courses) : undefined;
   if (bodyCurrent instanceof NextResponse) return bodyCurrent;
-  const takenIndex = index.filter(({ course }) => isTaken(course));
   const signal = AbortSignal.timeout(150_000);
   const usage: TokenUsage[] = [];
 
@@ -57,6 +60,8 @@ export async function POST(request: Request) {
       usage.push(...stageOne.usage);
       ({ skills, applied } = applyAnswers(stageOne.skills, stageOne.questions, body.answers));
       ({ mode, modeReason } = stageOne);
+      homeSchool = parseSchool(stageOne.homeSchool) ?? homeSchool;
+      includeOther = stageOne.includeOther === true;
       if (mode === "extend") current = stageOne.current;
       if (mode === "extend" && !current) return NextResponse.json({ error: "上一步的分析已過期，請重新產生。", code: "STAGE_ONE_INVALID" }, { status: 400 });
     }
@@ -64,14 +69,20 @@ export async function POST(request: Request) {
     // courses may depend on them. "skills" below are the new skills; allSkills is what the path ends up with.
     const fixedIds = new Set(current ? [...Object.values(current.layout.terms).flat(), ...current.layout.overflow] : []);
     const fixedTitles = new Set([...fixedIds].map((id) => titleKey(courses.get(id)?.titleZh ?? "")));
-    const available = index.filter(({ course }) => !isTaken(course) && !fixedIds.has(course.id) && !fixedTitles.has(titleKey(course.title)));
+    // Only the home school's courses are candidates, plus the other school's when 納入外校課程 is on.
+    const scope = schoolScope(homeSchool, includeOther);
+    const pool = index.filter(({ course }) => inSchoolScope(course, scope));
+    const takenIndex = pool.filter(({ course }) => isTaken(course));
+    const available = pool.filter(({ course }) => !isTaken(course) && !fixedIds.has(course.id) && !fixedTitles.has(titleKey(course.title)));
+    const homeName = schoolNames[homeSchool];
+    const otherName = schoolNames[otherSchool(homeSchool)];
     const allSkills = current ? mergeSkills(current.skills, skills) : skills;
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
 
     // Step B: deterministic retrieval with the existing course index. Foundation courses are skipped
     // for skills the student already has a base in.
-    const retrieved = collectCandidates(skills, courses, (query) => recommendCourses(query, available));
-    if (!retrieved.length) return NextResponse.json({ error: current ? "找不到可以新增的相關政大課程（可能都已在路徑中或已修過）。" : "找不到和這個目標相關、而且你還沒修過的政大課程。", skills }, { status: 404 });
+    const retrieved = collectCandidates(skills, courses, (query) => recommendCourses(query, available), { weight: (course) => schoolWeight(course, homeSchool) });
+    if (!retrieved.length) return NextResponse.json({ error: current ? "找不到可以新增的相關" + homeName + (includeOther ? "或" + otherName : "") + "課程（可能都已在路徑中或已修過）。" : "找不到和這個目標相關、而且你還沒修過的" + homeName + (includeOther ? "或" + otherName : "") + "課程。", skills }, { status: 404 });
     const leveled = skipFoundationCandidates(retrieved, skills);
 
     // Ban list, before the model runs: courses equivalent to one the student took (similar title and
@@ -79,9 +90,18 @@ export async function POST(request: Request) {
     const toGroupCourse = (course: CatalogCourse): GroupCourse => ({
       id: course.id, title: course.titleZh, goals: course.objectives, description: course.description, program: course.level, topics: course.topics,
     });
+    const goalStatsFor = (schools: readonly School[]) => {
+      const key = schools.join("+");
+      let stats = goalStatsByScope.get(key);
+      if (!stats) {
+        stats = buildTextStats([...courses.values()].filter((course) => inSchoolScope(course, schools))
+          .map((course) => courseGoalText({ goals: course.objectives, description: course.description })));
+        goalStatsByScope.set(key, stats);
+      }
+      return stats;
+    };
     const takenCourseIds = new Set(takenIndex.map(({ course }) => course.id));
-    const clusters = clusterSimilarCourses([...leveled.map(({ course }) => toGroupCourse(course)), ...takenIndex.map(({ course }) => toGroupCourse(course))], goalStats ??= buildTextStats(
-      [...courses.values()].map((course) => courseGoalText({ goals: course.objectives, description: course.description }))));
+    const clusters = clusterSimilarCourses([...leveled.map(({ course }) => toGroupCourse(course)), ...takenIndex.map(({ course }) => toGroupCourse(course))], goalStatsFor(scope));
     const titleOf = (id: string) => courses.get(id)?.titleZh ?? id;
     const banList = buildBanList(leveled.map(({ course }) => course.id), takenCourseIds, clusters.pairs);
     const bannedIds = new Set(banList.keys());
@@ -91,7 +111,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: current ? "這次要加的內容，相關課程都已在路徑中或你已經修過了。" : "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, skipped }, { status: 422 });
     }
     // Similar candidates become one slot; unclear title matches are passed on as hints with goals.
-    const { slots, hints } = planCandidateSlots(candidates.map(({ course }) => course.id), clusters);
+    const planned = planCandidateSlots(candidates.map(({ course }) => course.id), clusters);
+    const { hints } = planned;
+    // Within a slot of look-alikes the home school's course is the one on the path; the other school's are alternatives.
+    const slots = planned.slots.map((slot) => {
+      const members = [slot.id, ...slot.alternatives];
+      const home = members.filter((id) => parseSchool(courses.get(id)?.school) === homeSchool);
+      const ordered = [...home, ...members.filter((id) => !home.includes(id))];
+      return { id: ordered[0], alternatives: ordered.slice(1) };
+    });
 
     // The student's taken courses go to the model as read-only background (short goals for the ones
     // related to the goal or behind a ban), never as candidates.
@@ -106,8 +134,9 @@ export async function POST(request: Request) {
     // Goals are only sent where they are needed to decide: slots with look-alikes.
     const withGoals = new Set(slots.filter(({ id, alternatives }) => alternatives.length || hints.has(id)).map(({ id }) => id));
     const line = (course: CatalogCourse, extra: Record<string, unknown>) => JSON.stringify({
-      id: course.id, title: course.titleZh, credits: course.credits, topics: course.topics,
-      ...(course.prerequisites && course.prerequisites !== "無先修設定" ? { prerequisites: course.prerequisites.slice(0, 120) } : {}),
+      id: course.id, ...(includeOther ? { school: schoolNames[parseSchool(course.school) ?? "NCCU"] } : {}), title: course.titleZh, credits: course.credits, topics: course.topics,
+      // NCCU lists real prerequisites; NTHU's field is mostly enrolment restrictions (限…系所), so it is labelled as such.
+      ...(course.prerequisites && course.prerequisites !== "無先修設定" ? { [course.school === "NTHU" ? "enrollment_notes" : "prerequisites"]: course.prerequisites.slice(0, 120) } : {}),
       description: (course.description ?? "").slice(0, 160),
       ...(withGoals.has(course.id) ? { objectives: (course.objectives ?? "").slice(0, 240) } : {}), ...extra,
     });
@@ -119,9 +148,10 @@ export async function POST(request: Request) {
     const presets = new Map(slots.filter(({ alternatives }) => alternatives.length).map(({ id, alternatives }) => [id, alternatives]));
     const primaryIds = new Set(slots.map(({ id }) => id));
     const alternativePool = new Set([...primaryIds, ...slots.flatMap(({ alternatives }) => alternatives)]);
-    const modelSelection = validateCourseSelection(await requestStructured("select", courseSelectionInstructions + (current ? "\n" + extendSelectionInstructions : ""), [
+    const modelSelection = validateCourseSelection(await requestStructured("select", courseSelectionInstructions + (includeOther ? "\n" + schoolSelectionInstructions(homeName, otherName) : "") + (current ? "\n" + extendSelectionInstructions : ""), [
       ...(current ? [describeCurrentPath(current, titleOf), "這次要在既有路徑上新增的要求："] : []),
       "學習目標：" + goal,
+      ...(includeOther ? ["本校：" + homeName + "；可選外校：" + otherName] : []),
       "希望在 " + semesters + " 個學期內完成，每學期約 " + creditCap + " 學分用於這條路徑。",
       "能力清單（level 是學生目前的程度）：" + JSON.stringify(allSkills.map(({ name, priority, level, levelBasis }) => ({ name, priority, level, basis: levelBasis }))),
       ...(takenText ? [takenText] : []),
@@ -147,9 +177,10 @@ export async function POST(request: Request) {
         else if (!taken.titles.has(key)) notes.push("官方先修：" + title + "（未排入路徑，請自行確認）");
       }
       const term = inferOfferingTerm(course.offeredTerms);
-      if (term === "unknown") notes.push("近年沒有開課紀錄，開課學期待確認");
+      // NTHU only has one semester of offering data (115-1), so its courses count as "either" and the card says so.
+      if (term === "unknown") notes.push(course.school === "NTHU" ? "清大只有單一學期的開課資料，開課學期待確認（排課時每學期都可以）" : "近年沒有開課紀錄，開課學期待確認");
       return {
-        id: course.id, code: course.code, title: course.titleZh, credits: Number(course.credits) || 0, department: course.department,
+        id: course.id, school: parseSchool(course.school) ?? "NCCU", code: course.code, title: course.titleZh, credits: Number(course.credits) || 0, department: course.department,
         level: course.level, dependsOn: [...dependsOn], term, notes,
       };
     };
@@ -185,7 +216,7 @@ export async function POST(request: Request) {
       const extended = extendLearningPath(fixedCourses, layout, pathCourses, terms, creditCap);
       const overflowed = new Set(extended.overflow.map(({ id }) => id));
       return NextResponse.json({
-        ...common, goal: (current.goal + "；" + goal).slice(0, 300), school: "NCCU", startTerm: terms[0].term, semesters, creditCap, skills: allSkills, courses: pathCourses,
+        ...common, goal: (current.goal + "；" + goal).slice(0, 300), school: homeSchool, homeSchool, includeOtherSchool: includeOther, startTerm: terms[0].term, semesters, creditCap, skills: allSkills, courses: pathCourses,
         extension: {
           baseCourseIds: fixedCourses.map(({ id }) => id), layout: extended.layout, notes: extended.notes,
           addedCount: pathCourses.length, overflowCount: overflowed.size,
@@ -195,7 +226,7 @@ export async function POST(request: Request) {
     }
     const terms = planTerms(start, semesters);
     return NextResponse.json({
-      ...common, goal, school: "NCCU", startTerm: terms[0].term, semesters, creditCap, skills, courses: pathCourses,
+      ...common, goal, school: homeSchool, homeSchool, includeOtherSchool: includeOther, startTerm: terms[0].term, semesters, creditCap, skills, courses: pathCourses,
       plan: scheduleLearningPath(pathCourses, terms, creditCap),
     });
   } catch (error) {

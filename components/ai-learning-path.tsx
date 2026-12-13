@@ -12,6 +12,7 @@ import {
   DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathMode, type PathSkill, type SkillAnswers, type SkillQuestion,
 } from "../lib/ai-learning-path";
 import { profileHref } from "../lib/profile-records";
+import { courseSchool, otherSchool, schoolBadge, schoolNames, type School } from "../lib/home-school";
 import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
 import { savedSnapshot, type SavedPathMeta } from "../lib/ai-learning-path-saved";
 import { Button } from "./ui/button";
@@ -28,6 +29,9 @@ type AiPathResult = {
   skills: PathSkill[];
   courses: PathCourse[];
   candidateCount: number;
+  // The school settings the path was generated with (paths saved before they existed have neither: NCCU only).
+  homeSchool?: School;
+  includeOtherSchool?: boolean;
   transcript: { signedIn: boolean; rows: number; excludedCourses: number };
   // Courses left out because the student took them or took an equivalent one (older saved results call this satisfiedGroups).
   skipped?: { title: string; takenTitles: string[] }[];
@@ -40,7 +44,7 @@ type StageOneReply = { skills: PathSkill[]; questions: SkillQuestion[]; token: s
 // The path that was on screen when 產生 was pressed (what extend mode builds on), and the request that
 // started a run. Kept so the other mode can be tried on the same starting point.
 type RunBase = { result: AiPathResult; manualLayout: PathLayout | null; swaps: SwapStep[]; saved: SavedLink | null; layout: PathLayout };
-type RunContext = { prompt: string; base: RunBase | null; forced?: PathMode; semesters: number; creditCap: number };
+type RunContext = { prompt: string; base: RunBase | null; forced?: PathMode; semesters: number; creditCap: number; homeSchool: School; includeOther: boolean };
 // What the AI decided when a path was already on screen.
 type Decision = { mode: PathMode; reason: string; forced: boolean; added?: number; overflow?: number; notes?: string[] };
 type AiPathResponse = AiPathResult & {
@@ -109,7 +113,9 @@ function readStoredResult(): StoredPath | null {
   }
 }
 
-export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCourse, openSignIn }: {
+export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCourse, openSignIn, homeSchool, setHomeSchool }: {
+  homeSchool: School;
+  setHomeSchool: (school: School) => void;
   signedIn: boolean;
   openSignIn: () => void;
   hasTranscript: boolean;
@@ -119,6 +125,8 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const [goal, setGoal] = useState("");
   const [semesters, setSemesters] = useState(4);
   const [creditCap, setCreditCap] = useState(DEFAULT_CREDIT_CAP);
+  // 納入外校課程: off = only the home school's courses are candidates; on = both schools, home school first.
+  const [includeOther, setIncludeOther] = useState(false);
   const [result, setResult] = useState<AiPathResult | null>(null);
   const [manualLayout, setManualLayout] = useState<PathLayout | null>(null);
   // Swapped-in alternatives are manual edits too: they only exist together with a manual layout.
@@ -145,6 +153,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     setGoal(stored.goal);
     setSemesters(stored.semesters);
     setCreditCap(stored.creditCap);
+    setIncludeOther(stored.includeOtherSchool === true);
     const swapped = Array.isArray(stored.swaps) && stored.manualLayout ? stored.swaps : [];
     const layout = start ? reconcileLayout(stored.manualLayout, applySwaps(stored.courses, swapped), planTerms(start, stored.semesters)) : null;
     setManualLayout(layout);
@@ -313,7 +322,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     setError("");
     try {
       const data = await post<AiPathResponse>("/api/learning-path/ai", {
-        goal: ctx.prompt, semesters: ctx.semesters, creditCap: ctx.creditCap, school: "NCCU", skillsToken: reply.token, answers: given,
+        goal: ctx.prompt, semesters: ctx.semesters, creditCap: ctx.creditCap, school: ctx.homeSchool, includeOtherSchool: ctx.includeOther, skillsToken: reply.token, answers: given,
       });
       const { extension, mode, modeReason, ...path } = data;
       if (extension && ctx.base) {
@@ -352,7 +361,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         skills: base.result.skills.map(({ name, keywords, priority, level, levelBasis }) => ({ name, keywords, priority, level, levelBasis })),
       } : undefined;
       const reply = await post<StageOneReply>("/api/learning-path/ai/skills", {
-        goal: ctx.prompt, school: "NCCU", ...(current ? { current } : {}), ...(current && ctx.forced ? { mode: ctx.forced } : {}),
+        goal: ctx.prompt, school: ctx.homeSchool, includeOtherSchool: ctx.includeOther, ...(current ? { current } : {}), ...(current && ctx.forced ? { mode: ctx.forced } : {}),
       });
       const next = { ...reply, ctx: current ? ctx : { ...ctx, base: null } };
       if (!reply.questions.length) return await build(next, {});
@@ -368,7 +377,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     event.preventDefault();
     if (loading || goal.trim().length < 2) return;
     const base = result && layout ? { result, manualLayout, swaps, saved, layout } : null;
-    return run({ prompt: goal.trim(), base, semesters, creditCap });
+    return run({ prompt: goal.trim(), base, semesters, creditCap, homeSchool, includeOther });
   };
   // The other mode, on the same starting path and request.
   const redo = (forced: PathMode) => {
@@ -418,7 +427,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     <div className="roadmap-heading">
       <div>
         <h2 id="ai-path-title" className="flex items-center gap-2"><Sparkles size={18} /> AI 學習路徑</h2>
-        <p>說說你想做到什麼，AI 會從政大課程中挑課，再依先修、開課學期與學分上限排進接下來的學期。排好後可以自己拖曳調整順序。</p>
+        <p>說說你想做到什麼，AI 會從{schoolNames[homeSchool]}課程{includeOther ? "（可納入" + schoolNames[otherSchool(homeSchool)] + "）" : ""}中挑課，再依先修、開課學期與學分上限排進接下來的學期。排好後可以自己拖曳調整順序。</p>
       </div>
     </div>
     <div className="mt-4 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm shadow-sm" data-save-card data-save-state={saveState} aria-label="儲存的學習路徑">
@@ -465,6 +474,17 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
             <select value={semesters} onChange={(event) => changeSemesters(Number(event.target.value))}>
               {semesterChoices.map((count) => <option key={count} value={count}>{count} 個學期</option>)}
             </select>
+          </label>
+          <label className="roadmap-school">本校
+            <select value={homeSchool} onChange={(event) => setHomeSchool(event.target.value === "NTHU" ? "NTHU" : "NCCU")}>
+              <option value="NCCU">政大</option>
+              <option value="NTHU">清大</option>
+            </select>
+          </label>
+          <label className="roadmap-other-school">
+            <span className="flex items-center gap-2"><input type="checkbox" checked={includeOther} onChange={(event) => setIncludeOther(event.target.checked)} data-include-other />
+              納入外校課程</span>
+            <span className="text-xs font-normal text-[var(--subtle-text)]">{includeOther ? "也會挑" + schoolNames[otherSchool(homeSchool)] + "的課，本校優先" : "只從" + schoolNames[homeSchool] + "挑課"}</span>
           </label>
           <label>每學期給這條路徑的學分
             <select value={creditCap} onChange={(event) => changeCreditCap(Number(event.target.value))}>
@@ -528,7 +548,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
             {termWarnings(term.term).map((warning) => <WarningLine key={warning.message} warning={warning} />)}
             <DropList id={term.term} ids={layout.terms[term.term] ?? []} empty="這學期沒有排課，可以把課拖到這裡">
               {(layout.terms[term.term] ?? []).map((id) => <PathCourseCard key={id} course={courseById.get(id)} warnings={validation?.courses[id]}
-                titles={titles} openCourse={openCourse} swap={swapCourse} />)}
+                titles={titles} openCourse={openCourse} swap={swapCourse} home={homeSchool} />)}
             </DropList>
           </li>)}
         </ol>
@@ -536,18 +556,19 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           <h3 className="font-extrabold">延伸選修・超出學期數</h3>
           <div className="mt-2">
             <DropList id={OVERFLOW_ID} ids={layout.overflow} empty="目前沒有延伸選修，可以把不想修的課拖到這裡">
-              {layout.overflow.map((id) => <PathCourseCard key={id} course={courseById.get(id)} warnings={validation?.courses[id]} titles={titles}
+              {layout.overflow.map((id) => <PathCourseCard key={id} course={courseById.get(id)} warnings={validation?.courses[id]} titles={titles} home={homeSchool}
                 openCourse={openCourse} swap={swapCourse} explanation={explanations.get(id) ?? (manualLayout ? "已手動移到延伸選修" : undefined)} />)}
             </DropList>
           </div>
         </div>
-        <DragOverlay>{activeCourse && <CardBody course={activeCourse} titles={titles} openCourse={openCourse}
+        <DragOverlay>{activeCourse && <CardBody course={activeCourse} titles={titles} home={homeSchool} openCourse={openCourse}
           handle={<GripVertical size={16} className="mt-0.5 shrink-0 text-[var(--subtle-text)]" aria-hidden />} />}</DragOverlay>
       </DndContext>
       <details className="roadmap-notes" open={plan.notes.length > 0}>
         <summary>排課說明</summary>
         <ul>{!manualLayout && plan.notes.map((note) => <li key={note}>{note}</li>)}
           <li>開課學期是依近年政大開課紀錄推測，實際開課與選課資格請以校方課表為準。</li>
+          {courses.some((course) => courseSchool(course) === "NTHU") && <li>清大課程只有單一學期的開課資料，無法推測通常開在哪個學期，排課時視為每學期都可以修，請自行確認。</li>}
           <li>手動調整後的提醒只供參考，不會阻止你的安排。</li></ul>
       </details>
     </>}
@@ -569,6 +590,7 @@ function DropList({ id, ids, empty, children }: { id: string; ids: string[]; emp
 }
 
 type CardProps = {
+  home: School;
   course?: PathCourse;
   swap?: (slotId: string, alternativeId: string) => void;
   titles: ReadonlyMap<string, string>;
@@ -577,12 +599,18 @@ type CardProps = {
   warnings?: PathWarning[];
 };
 
+// Red badge with the school's name on a course that is not from the home school.
+function SchoolFlag({ course, home }: { course: { id: string; school?: string | null }; home: School }) {
+  const label = schoolBadge(course, home);
+  return label ? <span className="school-flag" data-school={courseSchool(course)} title={"這門課來自" + label}>{label}</span> : null;
+}
+
 function PathCourseCard(props: CardProps) {
   const { course, swap } = props;
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: course?.id ?? "missing", disabled: !course });
   if (!course) return null;
   return <CardBody {...props} course={course} rootRef={setNodeRef} dragging={isDragging}
-    extra={course.alternatives?.length && swap ? <AlternativesPanel course={course} alternatives={course.alternatives} openCourse={props.openCourse} swap={swap} /> : null}
+    extra={course.alternatives?.length && swap ? <AlternativesPanel course={course} alternatives={course.alternatives} openCourse={props.openCourse} swap={swap} home={props.home} /> : null}
     style={{ transform: CSS.Translate.toString(transform), transition, opacity: isDragging ? .4 : 1 }}
     handle={<button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={"拖曳「" + course.title + "」調整順序"}
       className="mt-0.5 shrink-0 cursor-grab rounded p-0.5 text-[var(--subtle-text)] active:cursor-grabbing" style={{ touchAction: "none" }}>
@@ -590,7 +618,7 @@ function PathCourseCard(props: CardProps) {
     </button>} />;
 }
 
-function CardBody({ course, titles, openCourse, explanation, warnings, rootRef, style, dragging, handle, extra }: CardProps & {
+function CardBody({ home, course, titles, openCourse, explanation, warnings, rootRef, style, dragging, handle, extra }: CardProps & {
   course: PathCourse;
   rootRef?: (node: HTMLElement | null) => void;
   style?: CSSProperties;
@@ -603,6 +631,7 @@ function CardBody({ course, titles, openCourse, explanation, warnings, rootRef, 
     <div className="flex items-start gap-1.5">
       {handle}
       <button type="button" onClick={() => openCourse(course.id)}>{course.title}</button>
+      <SchoolFlag course={course} home={home} />
     </div>
     <span>{course.skill} · {course.credits} 學分 · {priorityLabels[course.priority]} · {termKindLabels[course.term]}</span>
     {course.reason && <span>{course.reason}</span>}
@@ -615,7 +644,8 @@ function CardBody({ course, titles, openCourse, explanation, warnings, rootRef, 
   </li>;
 }
 
-function AlternativesPanel({ course, alternatives, openCourse, swap }: {
+function AlternativesPanel({ home, course, alternatives, openCourse, swap }: {
+  home: School;
   course: PathCourse;
   alternatives: PathAlternative[];
   openCourse: (courseId: string) => void;
@@ -629,7 +659,8 @@ function AlternativesPanel({ course, alternatives, openCourse, swap }: {
     </button>
     {open && <ul className="grid gap-1.5" aria-label={"「" + course.title + "」可替換的課程"}>
       {alternatives.map((alternative) => <li key={alternative.id} className="grid gap-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2" data-alternative-id={alternative.id}>
-        <button type="button" className="w-fit text-left font-bold hover:underline" onClick={() => openCourse(alternative.id)}>{alternative.title}</button>
+        <span className="flex flex-wrap items-center gap-1.5"><button type="button" className="w-fit text-left font-bold hover:underline" onClick={() => openCourse(alternative.id)}>{alternative.title}</button>
+          <SchoolFlag course={alternative} home={home} /></span>
         <span>{alternative.credits} 學分 · {termKindLabels[alternative.term]}{alternative.department ? " · " + alternative.department : ""}</span>
         {alternative.note && <span>{alternative.note}</span>}
         <button type="button" onClick={() => swap(course.id, alternative.id)}

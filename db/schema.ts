@@ -70,6 +70,8 @@ export const passwordUsers = sqliteTable(
     passwordSalt: text("password_salt").notNull(),
     passwordHash: text("password_hash").notNull(),
     passwordIterations: integer("password_iterations").notNull(),
+    // 本校: "NCCU" (default) or "NTHU". Decides which school the AI learning path favors and which one gets the red badge.
+    homeSchool: text("home_school").notNull().default("NCCU"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [index("password_users_email_idx").on(table.email)],

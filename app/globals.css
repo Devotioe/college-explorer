@@ -651,3 +651,10 @@ html[data-theme="dark"] { color-scheme: dark; }
 html[data-theme="dark"] .app-shell .filter-button-active,
 html[data-theme="dark"] .app-shell .filter-button-active:hover { border-color: #a98cc2; background: #8b6aa3; color: #ffffff; }
 html[data-theme="dark"] .app-shell .filter-button:not(.filter-button-active):hover { border-color: #a98cc2; background: var(--surface-2); color: var(--foreground); }
+
+/* Red school badge: a course from the school that is not the student's home school (AA contrast in both themes). */
+.school-flag { display: inline-flex; align-items: center; flex: none; border: 1px solid #d98080; border-radius: 999px; background: #fde8e8; padding: 0 .45rem; color: #9b1c1c; font-size: .68rem; font-weight: 800; line-height: 1.35rem; }
+html[data-theme="dark"] .school-flag { border-color: #b8545e; background: #4d1c22; color: #ffdada; }
+.home-school-option { display: inline-flex; align-items: center; gap: .45rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); padding: .4rem .9rem; font-size: .875rem; font-weight: 700; cursor: pointer; }
+.home-school-option[data-selected="true"] { border-color: var(--nccu); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--nccu); }
+.roadmap-other-school { align-self: end; }

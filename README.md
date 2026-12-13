@@ -124,7 +124,7 @@ hooks/use-course-catalog.ts 課程 bootstrap、完整目錄載入、分頁探索
 lib/                        領域邏輯（搜尋推薦、課程地圖、必修、成績單解析、修課分析、帳號）
 data/                       課程與評價資料快照（JSON、CSV、SQLite 存檔）
 db/                         Drizzle schema 與 D1 連線（getDb）
-drizzle/                    D1 migrations（0000–0006）
+drizzle/                    D1 migrations（0000–0007）
 scripts/                    資料更新腳本、OCR 前處理、vinext／Sites 工具腳本
 tests/                      單元測試
 worker/index.ts             Worker 進入點，轉交給 vinext 的 fetch handler
@@ -247,7 +247,8 @@ python -m unittest discover -s tests -p 'test_*.py'
 - `GET|POST /api/courses/bootstrap`：查詢及分批匯入 seed
 - `GET|POST /api/learning-path/saved`、`GET|PATCH|DELETE /api/learning-path/saved/:id`：已儲存的 AI 學習路徑（只處理目前登入者自己的資料）
 - `POST /api/semantic-search`：用公開課程資料中的課名、標籤、完整簡介及目標／大綱檢索，依命中概念和欄位排序並回傳來源片段
-- `POST /api/auth/register|login|logout`、`GET /api/auth/me`：帳號與登入工作階段
+- `POST /api/auth/register|login|logout`、`GET /api/auth/me`：帳號與登入工作階段（`user.homeSchool` 是本校）
+- `PATCH /api/auth/settings`：設定本校，body `{ homeSchool: "NCCU" | "NTHU" }`；未登入回 401，值不合法回 400
 - `POST /api/ocr/transcript`：成績單 OCR 與政大課程比對
 - `POST /api/ocr/transcript/course-titles`：以政大課程目錄校正 OCR 課名
 - `GET|POST /api/transcripts`：列出及保存使用者確認後的成績單課程
@@ -404,6 +405,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0004_transcript_home_department.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0005_transcript_analysis_source.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0006_ai_learning_paths.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0007_home_school.sql
 ```
 
 已有本機資料庫的同學，只需依順序執行尚未套用的 migration。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
@@ -442,11 +444,23 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`、`tests/ai-learning-path-questions.test.mjs`、`tests/ai-learning-path-saved.test.mjs`、`tests/ai-learning-path-extend.test.mjs`、`tests/saved-paths-api.test.mjs`（需要執行中的伺服器與兩個帳號，環境變數 SAVED_PATHS_API_BASE、SAVED_PATHS_USER_A、SAVED_PATHS_USER_B 為 email:password，沒設定就略過）（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、程度、針對目標的問題驗證與套用、token 簽章；延伸模式的模式判斷驗證、目前路徑驗證、鎖定課程不動／容量／排不下的排課，以及 token 涵蓋模式與目前路徑）。
 - 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果存在 `ai_learning_paths`（見下一條）。
 
+### 本校與外校課程（政大／清大）
+
+- 本校：政大（NCCU，預設）或清大（NTHU）。登入者存在 D1 `password_users.home_school`（migration `0007_home_school.sql`，既有帳號自動是 NCCU），在 `/profile` 的帳號資訊分頁設定；未登入者存在 localStorage（`course-compass-home-school`），可在學習路徑表單的「本校」下拉選單修改，登入者在該處修改也會同步存回帳號。純函式在 `lib/home-school.ts`。
+- 「納入外校課程」（學習路徑表單的勾選，預設關閉）：
+  - 關閉：候選課只來自本校，行為與以前相同。
+  - 開啟：兩校課程都進候選（候選總數仍是 48），本校課程的檢索分數乘 1、外校乘 `OTHER_SCHOOL_WEIGHT`（0.5），所以條件相近時本校課優先，外校課明顯更對題才會進來；同名課兩校並存時只留本校的；同一格的相近課程以本校為主、外校放進替換清單；第二階段提示也要求功能相當時優先選本校。
+  - 已修課程的禁選名單、等價課、學期推測、先修、學分上限與延伸模式都依學校分別計算（成績單匯入仍只有政大，所以只有政大課會被當成已修）。
+- 紅色標籤：課程卡與替換清單中，外校課程會顯示紅色「清大」（本校是政大時）或「政大」（本校是清大時）標籤（`schoolBadge`；亮色 #9b1c1c on #fde8e8、深色 #ffdada on #4d1c22，對比 ≥ 4.5）。本校課程不標。
+- Token 與儲存：本校與「納入外校課程」都放進第一步簽章 token，第二步只信任 token 內的值；儲存的路徑設定包含 `homeSchool`、`includeOtherSchool`，舊的已存路徑沒有這兩欄，一律視為只有政大。回應多了 `homeSchool`、`includeOtherSchool`，`school` 為本校。
+- 清大資料限制：清大課程只有一份 115-1 的開課快照，沒有逐學期開課紀錄，所以開課學期一律視為「待確認、每學期都可排」（課程卡會註明）；清大的 `prerequisites` 是修課限制文字而非可解析的先修課，只當作 `enrollment_notes` 提供給 LLM 參考，不納入先修排序；學期名稱沿用政大的 115-1／115-2 學年學期格式推算，清大學期實際日期不同時只是近似。沒有清大的成績單匯入。
+- 測試：`tests/home-school.test.mjs`（學校篩選與優先、標籤邏輯、設定驗證、token 涵蓋）。
+
 ## 個人檔案與帳號選單
 
 - 右上角的頭像（`components/account-menu.tsx`）：已登入時點開選單，有「我的檔案、上傳成績單、我的修課紀錄、我的學習路徑、登出」，各自連到 `/profile` 的對應分頁（`#account`、`#transcripts`、`#records`、`#paths`）；未登入時是「登入 / 註冊」按鈕，開啟原本的登入視窗（`components/auth-dialog.tsx`）。選單使用 Radix 的 DropdownMenu，支援鍵盤與觸控。頭像顯示修課紀錄中領先系所的吉祥物，並列時顯示第一個，沒有可用吉祥物時顯示名字縮寫。
 - `/profile`（`app/profile/page.tsx` 伺服端讀取使用者與成績單庫，`components/profile-view.tsx` 負責互動）有四個分頁：
-  - 帳號資訊：顯示名稱與 Email、登出。後端目前沒有修改帳號資料的 API，所以只讀。
+  - 帳號資訊：顯示名稱與 Email、登出，以及「本校」設定（政大／清大，預設政大，存在 `password_users.home_school`，經 `PATCH /api/auth/settings` 儲存）。其他帳號資料仍是只讀。
   - 成績單：開啟原本的上傳視窗（JSON 優先，OCR 備援），並列出所有成績單，可設為「使用中」（`PATCH /api/transcripts/:id`）、查看分析（`/transcripts/:id`）或刪除。AI 學習路徑與課程地圖讀取的是使用中的那份。
   - 我的修課紀錄：上方是完整的成績單分析（吉祥物結果、系所修課分布、科目與對應系所），與 `/transcripts/:id` 共用 `components/transcript-result.tsx`；下方是使用中成績單依學期分組的修課紀錄，含學分、成績、狀態與每學期／總計的修習學分、實得學分、加權平均（`lib/profile-records.ts`）。舊連結 `#mascot` 會開啟這個分頁。
   - 吉祥物只看修課紀錄的系所分布，不看本系：單一系所領先時顯示它的吉祥物；多個系所並列最多時，並列系所的吉祥物圖並排顯示（`profileMascots`）。

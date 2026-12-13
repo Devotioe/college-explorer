@@ -22,7 +22,7 @@ const isRecord = (value: unknown): value is Json => Boolean(value) && typeof val
 const isStringList = (value: unknown, max: number): value is string[] =>
   Array.isArray(value) && value.length <= max && value.every((item) => typeof item === "string" && item.length <= 120);
 
-const savedKeys = ["goal", "school", "startTerm", "semesters", "creditCap", "skills", "courses", "candidateCount", "transcript", "skipped", "answers", "manualLayout", "swaps"] as const;
+const savedKeys = ["goal", "school", "startTerm", "semesters", "creditCap", "skills", "courses", "candidateCount", "transcript", "skipped", "answers", "manualLayout", "swaps", "homeSchool", "includeOtherSchool"] as const;
 
 export type SavedPathData = {
   goal: string; semesters: number; creditCap: number; courseCount: number;
@@ -50,6 +50,9 @@ export function parseSavedResult(value: unknown): { ok: true; data: SavedPathDat
   if (swaps !== undefined && !(Array.isArray(swaps) && swaps.length <= MAX_COURSES && swaps.every((step) => isStringList(step, 2) && step.length === 2))) return fail("替換紀錄有誤。");
   const kept: Json = {};
   for (const key of savedKeys) if (value[key] !== undefined) kept[key] = value[key];
+  // School settings: only valid values are kept; paths saved before they existed read as NCCU only.
+  if (value.homeSchool !== "NCCU" && value.homeSchool !== "NTHU") delete kept.homeSchool;
+  if (typeof value.includeOtherSchool !== "boolean") delete kept.includeOtherSchool;
   kept.goal = goal;
   const result = JSON.stringify(kept);
   if (result.length > MAX_RESULT_CHARS) return fail("學習路徑內容過大。");

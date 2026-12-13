@@ -43,6 +43,7 @@ import { profileHref } from "../lib/profile-records";
 import { primaryMascot } from "../lib/nccu-study-profile";
 import { filterTeacherReviewsByYear, getReviewAcademicYears, unknownReviewAcademicYear } from "../lib/review-academic-years";
 import type { ReviewDetails, TeacherReviewGroup } from "../lib/student-reviews";
+import { DEFAULT_HOME_SCHOOL, HOME_SCHOOL_KEY, parseSchool, type School as HomeSchool } from "../lib/home-school";
 import { initialTheme, readStoredTheme, type Theme } from "../lib/theme";
 import type { TranscriptLibrary } from "../lib/transcript-review";
 
@@ -335,6 +336,9 @@ export default function Home() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [account, setAccount] = useState<Account | null>(null);
+  // 本校: the account's setting when signed in, this browser's (localStorage) for guests.
+  const [guestSchool, setGuestSchool] = useState<HomeSchool>(DEFAULT_HOME_SCHOOL);
+  const homeSchool = parseSchool(account?.homeSchool) ?? guestSchool;
   // false until /api/auth/me answered, so views that read the account (the AI path draft) do not start as a guest.
   const [accountReady, setAccountReady] = useState(false);
   const [authPurpose, setAuthPurpose] = useState<AuthPurpose | null>(null);
@@ -411,6 +415,19 @@ export default function Home() {
     try { localStorage.setItem(coursePlanKey, JSON.stringify(planEntries)); }
     catch { queueMicrotask(() => setPlanStorageError(true)); }
   }, [planEntries]);
+
+  useEffect(() => {
+    queueMicrotask(() => { try { setGuestSchool(parseSchool(localStorage.getItem(HOME_SCHOOL_KEY)) ?? DEFAULT_HOME_SCHOOL); } catch { /* storage is optional */ } });
+  }, []);
+  const changeHomeSchool = (next: HomeSchool) => {
+    try { localStorage.setItem(HOME_SCHOOL_KEY, next); } catch { /* storage is optional */ }
+    if (!account) { setGuestSchool(next); return; }
+    const previous = homeSchool;
+    setAccount({ ...account, homeSchool: next });
+    void fetch("/api/auth/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ homeSchool: next }) })
+      .then((response) => { if (!response.ok) throw new Error(); })
+      .catch(() => setAccount((current) => current && { ...current, homeSchool: previous }));
+  };
 
   useEffect(() => {
     let active = true;
@@ -551,7 +568,7 @@ export default function Home() {
           {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
           {accountReady && <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
             openTranscript={openTranscriptFlow} openSignIn={() => setAuthPurpose("map")}
-            openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />}
+            openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} homeSchool={homeSchool} setHomeSchool={changeHomeSchool} />}
         </> : mapActive ? <>
           {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
           <LearningPathHero selected={selected} branches={mapBranches} continuations={mapContinuations} setSelected={setSelected}
