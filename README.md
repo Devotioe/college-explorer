@@ -407,6 +407,7 @@ npm run start
 新下載的專案在根目錄執行下面兩行：先建置，產生 Wrangler 使用的 `dist/server/wrangler.json`；再依順序套用 `drizzle/` 的所有 migrations，建立課程、帳號、地圖和成績單的資料表，並寫入課程目錄。這兩行可直接在 PowerShell、macOS 或 Linux 的終端機執行，約需一分鐘。
 
 ```bash
+npm run install:ci
 npm run build
 npm run db:migrate:local
 ```
