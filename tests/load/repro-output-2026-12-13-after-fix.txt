@@ -1,0 +1,29 @@
+== 準備：確認本機課程完整 ==
+GET /api/courses/bootstrap -> {"imported":4804,"total":4804,"sourceRecords":3043,"done":true}
+課程總數 4804，其中政大 2451
+
+== 問題 2：不用登入就能清掉政大課程 ==
+$ curl -X POST http://127.0.0.1:8787/api/courses/bootstrap -d '{"cursor":0}'   # 沒有 cookie、沒有任何登入資訊
+HTTP 200
+回應：{"cursor":4804,"total":4804,"sourceRecords":3043,"done":true}
+之後課程總數 4804，其中政大 2451
+GET /api/courses/bootstrap -> {"imported":4804,"total":4804,"sourceRecords":3043,"done":true}
+（清掉的資料要等有人跑完整個匯入才會回來）
+重新匯入後課程總數 4804
+
+== 問題 1：多人在課程資料不完整時同時開首頁 ==
+$ node tests/load/bootstrap-herd.mjs 30 5   # 30 位訪客在 5 秒內陸續開首頁，每位跑 hooks/use-course-catalog.ts 的匯入迴圈
+{"visitors":30,"settledSeconds":4.8,"visitorsFailed":0,"failReasons":[],"bootstrapPosts":199,"postsIfOneImporter":33,"visitorWaitMs":{"p50":25,"max":1821},"catalogueWipesSeen":0,"minTotalSeen":4605,"finalTotal":4804}
+欄位：visitorsFailed=拿到錯誤、畫面會顯示「課程匯入失敗」的訪客數；catalogueWipesSeen=每 0.2 秒取樣時看到課程數突然下降的次數；
+      bootstrapPosts=總匯入請求數（一個人匯入只要 33 次）；minTotalSeen=過程中看到的最少課程數
+結束後課程總數 4804
+
+== 問題 3：AI 學習路徑不用登入就會走到呼叫 OpenAI 的步驟 ==
+$ curl -X POST http://127.0.0.1:8787/api/learning-path/ai -d '{"goal":"我想做 APP"}'   # 沒有 cookie
+{"error":"AI 學習路徑尚未設定 OPENAI_API_KEY，請在 .dev.vars 或 Worker secret 加上金鑰。","code":"AI_NOT_CONFIGURED"}
+HTTP 503
+對照組：需要登入的 OCR 路由
+{"error":"請先登入後再辨識成績單"}
+HTTP 401
+說明：本機沒有 OPENAI_API_KEY，所以停在 503 AI_NOT_CONFIGURED；它沒有先回 401，代表路由不檢查登入。
+有金鑰時會接著呼叫 OpenAI 兩次（見報告引用的程式行號），這部分沒有實際呼叫。

@@ -7,8 +7,9 @@ npm run build
 # 依 README「本機 D1 初始化」套用 migrations
 npm run start -- --port 8787
 node tests/load/load.mjs <情境> [併發數=10] [秒數=10]   # 例：node tests/load/load.mjs semantic 50 10
-node tests/load/checks.mjs                            # 併發與異常輸入檢查（會清掉再重新匯入本機課程）
+node tests/load/checks.mjs                            # 併發與異常輸入檢查（會拿掉部分本機課程再重新匯入）
 node tests/load/bootstrap-herd.mjs 30 5               # 模擬多人同時在課程資料不完整時開首頁
+node tests/load/make-incomplete.mjs                    # 讓本機課程目錄不完整，模擬 seed 更新後的狀態
 bash tests/load/repro.sh                              # 重現報告的 3 個嚴重問題（會清掉再重新匯入本機課程）
 ```
 
