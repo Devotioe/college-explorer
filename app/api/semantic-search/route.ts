@@ -17,6 +17,30 @@ function buildIndex() {
   return { entries, records };
 }
 
+// Results depend only on the query, the filters and the course data bundled with this
+// build, so they are remembered for repeat searches. Bounded by the number of results kept.
+const resultCache = new Map<string, ReturnType<typeof recommendCourses>>();
+const MAX_CACHED_RESULTS = 50_000;
+let cachedResults = 0;
+
+function cachedRecommendations(key: string, compute: () => ReturnType<typeof recommendCourses>) {
+  const hit = resultCache.get(key);
+  if (hit) {
+    resultCache.delete(key);
+    resultCache.set(key, hit);
+    return hit;
+  }
+  const results = compute();
+  resultCache.set(key, results);
+  cachedResults += results.length;
+  for (const [oldest, value] of resultCache) {
+    if (cachedResults <= MAX_CACHED_RESULTS || oldest === key) break;
+    resultCache.delete(oldest);
+    cachedResults -= value.length;
+  }
+  return results;
+}
+
 export async function POST(request: Request) {
   const value = await request.json().catch(() => null);
   const body = value && typeof value === "object" ? value as Record<string, unknown> : {};
@@ -28,9 +52,11 @@ export async function POST(request: Request) {
   const school = body.school === "NCCU" || body.school === "NTHU" ? body.school : undefined;
   const level = body.level === "大學部" || body.level === "研究所" ? body.level : undefined;
   const language = body.language === "中文" || body.language === "英文" ? body.language : undefined;
-  const candidates = entries.filter(({ course }) => (!school || course.school === school)
-    && (!level || course.level === level) && (!language || course.language === language));
-  const results = recommendCourses(query, candidates, getNccuOfferingCourseIds(courseSearchSubject(query)));
+  const results = cachedRecommendations(JSON.stringify([query, school, level, language]), () => {
+    const candidates = entries.filter(({ course }) => (!school || course.school === school)
+      && (!level || course.level === level) && (!language || course.language === language));
+    return recommendCourses(query, candidates, getNccuOfferingCourseIds(courseSearchSubject(query)));
+  });
   const total = results.length;
   if (body.page == null && body.pageSize == null) {
     return NextResponse.json({ query, total, results: results.slice(0, 120) });

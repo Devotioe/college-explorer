@@ -1,50 +1,36 @@
 #!/usr/bin/env bash
 # Reproduces the three severe issues from the late-stage test report against a LOCAL build.
-# Prerequisites: npm run build, migrations applied (README「本機 D1 初始化」), and
+# Prerequisites: npm run build, npm run db:migrate:local, and
 #   npm run start -- --port 8787
-# running in another terminal. Never point BASE at a live deployment: issue 1 and 2 delete data.
+# running in another terminal. Never point BASE at a live deployment: the issue 1 step deletes local data.
 # Needs: bash, curl, node. Usage: bash tests/load/repro.sh [baseUrl]
 set -u
 BASE="${1:-http://127.0.0.1:8787}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-total() { curl -s "$BASE/api/courses?pageSize=1" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).pagination.total))'; }
-nccu() { curl -s "$BASE/api/courses?pageSize=1&school=NCCU" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).pagination.total))'; }
-import_all() {
-  local c=0
-  while :; do
-    c=$(curl -s -X POST -H 'content-type: application/json' -d "{\"cursor\":$c}" "$BASE/api/courses/bootstrap" \
-      | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);console.log(j.done?"done":j.cursor)})')
-    [ "$c" = done ] && break
-  done
-}
+# Counts come from the local D1 itself (catalogue API responses are cached until the next migration).
+total() { node --input-type=module -e "import { localCourseTotal } from '$HERE/make-incomplete.mjs'; console.log(localCourseTotal());" 2>/dev/null; }
+nccu() { node --input-type=module -e "import { localCourseTotal } from '$HERE/make-incomplete.mjs'; console.log(localCourseTotal('NCCU'));" 2>/dev/null; }
 
 echo "== 準備：確認本機課程完整 =="
-import_all
 echo "GET /api/courses/bootstrap -> $(curl -s "$BASE/api/courses/bootstrap")"
 echo "課程總數 $(total)，其中政大 $(nccu)"
 
 echo
-echo "== 問題 2：不用登入就能清掉政大課程 =="
+echo "== 問題 2：不用登入就能清掉政大課程（已修正：課程改在部署時匯入，訪客不能寫入）=="
 echo "\$ curl -X POST $BASE/api/courses/bootstrap -d '{\"cursor\":0}'   # 沒有 cookie、沒有任何登入資訊"
-curl -s -o /tmp/repro-wipe.json -w "HTTP %{http_code}\n" -X POST -H 'content-type: application/json' -d '{"cursor":0}' "$BASE/api/courses/bootstrap"
-echo "回應：$(cat /tmp/repro-wipe.json)"
+curl -s -o /dev/null -w "HTTP %{http_code}\n" -X POST -H 'content-type: application/json' -d '{"cursor":0}' "$BASE/api/courses/bootstrap"
 echo "之後課程總數 $(total)，其中政大 $(nccu)"
-echo "GET /api/courses/bootstrap -> $(curl -s "$BASE/api/courses/bootstrap")"
-echo "（清掉的資料要等有人跑完整個匯入才會回來）"
-import_all
-echo "重新匯入後課程總數 $(total)"
 
 echo
-echo "== 問題 1：多人在課程資料不完整時同時開首頁 =="
-echo "\$ node tests/load/bootstrap-herd.mjs 30 5   # 30 位訪客在 5 秒內陸續開首頁，每位跑 hooks/use-course-catalog.ts 的匯入迴圈"
-node "$HERE/bootstrap-herd.mjs" 30 5 "$BASE"
-echo "欄位：visitorsFailed=拿到錯誤、畫面會顯示「課程匯入失敗」的訪客數；catalogueWipesSeen=每 0.2 秒取樣時看到課程數突然下降的次數；"
-echo "      bootstrapPosts=總匯入請求數（一個人匯入只要 33 次）；minTotalSeen=過程中看到的最少課程數"
-import_all
-echo "結束後課程總數 $(total)"
+echo "== 問題 1：多人在課程資料不完整時同時開首頁（已修正：首頁只讀）=="
+node "$HERE/make-incomplete.mjs"
+echo "課程資料不完整時總數 $(total)"
+for i in $(seq 1 30); do curl -s -o /dev/null "$BASE/api/courses/bootstrap" & done; wait
+echo "30 次開首頁的狀態查詢後總數 $(total)（不變），狀態 $(curl -s "$BASE/api/courses/bootstrap")"
+node "$HERE/make-incomplete.mjs" --restore
+echo "重新套用課程資料 migration（等於重新部署）後總數 $(total)"
 
-echo
 echo "== 問題 3：AI 學習路徑不用登入就會走到呼叫 OpenAI 的步驟 =="
 echo "\$ curl -X POST $BASE/api/learning-path/ai -d '{\"goal\":\"我想做 APP\"}'   # 沒有 cookie"
 curl -s -w "\nHTTP %{http_code}\n" -X POST -H 'content-type: application/json' -d '{"goal":"我想做 APP"}' "$BASE/api/learning-path/ai"

@@ -1,8 +1,8 @@
 // Behaviour checks under concurrency and with hostile input, against a LOCAL build only.
 // Usage: node tests/load/checks.mjs [baseUrl=http://127.0.0.1:8787] Some checks change the local D1 (make-incomplete.mjs removes part of
-// the catalogue); the script re-imports the catalogue at the end.
+// the catalogue); the script restores it from the course seed migrations at the end.
 import { registerUser } from "./scenarios.mjs";
-import { makeIncomplete } from "./make-incomplete.mjs";
+import { localCourseTotal, makeIncomplete, restoreCatalogue } from "./make-incomplete.mjs";
 
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 const results = [];
@@ -12,34 +12,41 @@ const post = (path, body, headers = {}) => fetch(base + path, {
 });
 const timed = async (fn) => { const t = performance.now(); const r = await fn(); return [r, Math.round(performance.now() - t)]; };
 
-async function bootstrapAll() {
-  let cursor = 0;
-  for (;;) {
-    const data = await (await post("/api/courses/bootstrap", { cursor })).json();
-    if (data.done) return;
-    cursor = data.cursor;
-  }
-}
+// Read from the local D1 itself: catalogue API responses are cached until the next migration,
+// and these checks change the database directly.
 async function courseTotal() {
-  return (await (await fetch(base + "/api/courses?pageSize=1")).json()).pagination.total;
+  return localCourseTotal();
 }
 
-// 1. An anonymous bootstrap call must not be able to shrink the catalogue.
+// Applying the course migrations to the running local server's database can close kept-alive
+// connections (a local wrangler effect), so retry once.
+async function getJson(path) {
+  try {
+    return await (await fetch(base + path)).json();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    return (await fetch(base + path, { headers: { connection: "close" } })).json();
+  }
+}
+
+// 1. Visitors can't write the course catalogue: it is imported at deploy time only.
 {
   const before = await courseTotal();
-  const res = await post("/api/courses/bootstrap", { cursor: 999999 });
-  await post("/api/courses/bootstrap", { cursor: 0 });
+  const res = await post("/api/courses/bootstrap", { cursor: 0 });
   const afterAnon = await courseTotal();
-  record("anonymous bootstrap calls leave the full catalogue untouched", before === 4804 && afterAnon === before,
-    `anonymous POST status ${res.status}; courses before ${before}, after anonymous cursor=999999 and cursor=0 calls ${afterAnon}`);
-  // Three clients importing at the same time while the catalogue is incomplete.
+  record("anonymous requests can't write the catalogue", before === 4804 && afterAnon === before && res.status === 405,
+    `POST /api/courses/bootstrap status ${res.status}; courses before ${before}, after ${afterAnon}`);
+  // With an incomplete catalogue (as after a seed change that hasn't been deployed), the home page
+  // only reports it; 30 page loads change nothing.
   makeIncomplete();
   const incomplete = await courseTotal();
-  await Promise.all([bootstrapAll(), bootstrapAll(), bootstrapAll()]);
-  const afterRace = await courseTotal();
-  const status = await (await fetch(base + "/api/courses/bootstrap")).json();
-  record("3 concurrent bootstraps end with full catalogue", afterRace === 4804 && status.done,
-    `total ${incomplete} before, ${afterRace} after; bootstrap status ${JSON.stringify(status)}`);
+  const statuses = await Promise.all(Array.from({ length: 30 }, async () => (await fetch(base + "/api/courses/bootstrap")).json()));
+  const afterLoads = await courseTotal();
+  record("incomplete catalogue is reported, not imported by visitors", statuses.every((status) => status.done === false) && afterLoads === incomplete,
+    `total ${incomplete} before and ${afterLoads} after 30 status checks; done=${statuses[0].done}`);
+  restoreCatalogue();
+  const status = await getJson("/api/courses/bootstrap");
+  record("applying the seed migrations restores the catalogue", (await courseTotal()) === 4804 && status.done, JSON.stringify(status));
 }
 
 // 2. AI learning path reaches the OpenAI key check without a login.
@@ -146,7 +153,7 @@ async function courseTotal() {
 }
 
 // Restore the catalogue in case anything above left it partial.
-await bootstrapAll();
+restoreCatalogue();
 record("catalogue restored", (await courseTotal()) === 4804, `total ${await courseTotal()}`);
 
 for (const { name, pass, detail } of results) console.log(`${pass ? "PASS" : "FAIL"}  ${name} — ${detail}`);

@@ -23,19 +23,12 @@ export function useCourseCatalogBootstrap() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    // 課程目錄在部署時就寫入資料庫，這裡只確認資料已就緒，不會從瀏覽器匯入或寫入。
     async function initialize() {
       const status = await fetch("/api/courses/bootstrap", { signal });
       if (!status.ok) throw new Error("無法讀取課程匯入狀態");
-      let { imported: cursor, done } = await status.json() as { imported: number; done: boolean };
-      while (!done) {
-        const response = await fetch("/api/courses/bootstrap", {
-          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cursor }), signal,
-        });
-        if (!response.ok) throw new Error("課程匯入失敗");
-        const next = await response.json() as { cursor: number; done: boolean };
-        if (!next.done && next.cursor <= cursor) throw new Error("課程匯入未完成");
-        ({ cursor, done } = next);
-      }
+      const { done } = await status.json() as { done: boolean };
+      if (!done) throw new Error("課程資料尚未匯入，請稍後再試。");
       if (!signal.aborted) setState({ ready: true });
     }
     void initialize().catch((error: unknown) => {

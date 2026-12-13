@@ -4,12 +4,17 @@ import { getCourseDetailText, getCoursePrerequisites, getEnglishCourseHighlights
 import { summarizeCourseText } from "../../../../lib/course-highlights";
 import { getNccuOfferings } from "../../../../lib/nccu-offerings";
 import { reviewsForCourse, teacherReviewsForCourse } from "../../../../lib/student-reviews";
+import { cachedCatalogResponse } from "../../../../lib/catalog-response-cache";
 
 type Context = { params: Promise<{ id: string }> };
 export async function GET(_request: Request, context: Context) {
   if (!env.DB) return NextResponse.json({ error: "D1 尚未連線" }, { status: 503 });
   const { id } = await context.params;
-  const row = await env.DB.prepare(`
+  return cachedCatalogResponse(env.DB, `detail:${id}`, () => courseDetail(id));
+}
+
+async function courseDetail(id: string) {
+  const row = await env.DB!.prepare(`
     SELECT c.id, c.school, c.code, c.title_zh AS titleZh, c.title_en AS titleEn,
       c.department, c.credits, c.level, c.topics, c.description, c.objectives,
       c.prerequisites, c.syllabus_url AS syllabusUrl, c.syllabus_source AS syllabusSource,

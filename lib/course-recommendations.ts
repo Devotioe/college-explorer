@@ -54,8 +54,16 @@ type SearchField = { source: Source; value: string; normalized: string; weight: 
 type Evidence = { topic?: string; queryTerm: string; matchedTerm: string; source: Source; excerpt: string; related: boolean };
 export type CourseRecommendation = { id: string; evidence: Evidence[]; syllabusUrl?: string };
 
+// Whether a term is plain ASCII words, remembered per term because the same few
+// terms are checked against every field of every course.
+const wholeWordTerms = new Map<string, boolean>();
+
 function indexOfTerm(text: string, term: string): number {
-  const wholeWord = /^[a-z\d ]+$/u.test(term);
+  let wholeWord = wholeWordTerms.get(term);
+  if (wholeWord === undefined) {
+    wholeWord = /^[a-z\d ]+$/u.test(term);
+    if (wholeWordTerms.size < 10_000) wholeWordTerms.set(term, wholeWord);
+  }
   let at = text.indexOf(term);
   while (at >= 0) {
     if (!wholeWord || !(/[a-z0-9]/u.test(text[at - 1] ?? "") || /[a-z0-9]/u.test(text[at + term.length] ?? ""))) return at;
@@ -64,8 +72,74 @@ function indexOfTerm(text: string, term: string): number {
   return -1;
 }
 
+// The pieces a term is made of: each character other than ASCII letters, digits and
+// spaces, plus each adjacent pair of ASCII letters or digits. A text that contains a
+// term contains all of its pieces, so a course whose fields lack one of them cannot
+// match the term, and the substring search can be skipped without changing results.
+function termPieces(text: string, add: (piece: string) => void) {
+  let previous = "";
+  for (const char of text) {
+    const code = char.codePointAt(0)!;
+    const ascii = (code >= 0x61 && code <= 0x7a) || (code >= 0x30 && code <= 0x39);
+    if (ascii) {
+      if (previous) add(previous + char);
+      previous = char;
+      continue;
+    }
+    previous = "";
+    if (char !== " " && (code < 0xd800 || code > 0xdfff)) add(char);
+  }
+}
+
+// Which courses of an index contain each piece, as bit sets over the courses' positions.
+// Built on first use; shared by every filtered list taken from the same index.
+class PieceIndex {
+  #courses: readonly { fields: readonly SearchField[] }[];
+  #pieces?: Map<string, Uint32Array>;
+  #terms = new Map<string, Uint32Array | null>();
+
+  constructor(courses: readonly { fields: readonly SearchField[] }[]) {
+    this.#courses = courses;
+  }
+
+  #build() {
+    const pieces = new Map<string, Uint32Array>();
+    const words = Math.ceil(this.#courses.length / 32);
+    this.#courses.forEach(({ fields }, slot) => {
+      const bit = 1 << (slot & 31);
+      const word = slot >> 5;
+      for (const { normalized } of fields) termPieces(normalized, (piece) => {
+        let set = pieces.get(piece);
+        if (!set) pieces.set(piece, set = new Uint32Array(words));
+        set[word] |= bit;
+      });
+    });
+    return pieces;
+  }
+
+  // Courses that might contain the term, or null when the term has no pieces to check.
+  #candidates(term: string) {
+    if (this.#terms.has(term)) return this.#terms.get(term)!;
+    const pieces = this.#pieces ??= this.#build();
+    let result: Uint32Array | null = null;
+    termPieces(term, (piece) => {
+      const set = pieces.get(piece) ?? new Uint32Array(Math.ceil(this.#courses.length / 32));
+      if (!result) result = set.slice();
+      else for (let i = 0; i < result.length; i += 1) result[i] &= set[i];
+    });
+    if (this.#terms.size >= 5_000) this.#terms.clear();
+    this.#terms.set(term, result);
+    return result;
+  }
+
+  mayContain(slot: number, term: string) {
+    const candidates = this.#candidates(term);
+    return !candidates || (candidates[slot >> 5] & (1 << (slot & 31))) !== 0;
+  }
+}
+
 export function indexRecommendationCourses<T extends SearchCourse>(courses: readonly T[]) {
-  return courses.map((course) => {
+  const entries = courses.map((course, slot) => {
     const sources: [Source, string | null | undefined, number][] = [
       ["課名", course.titleZh, 9], ["課名", course.titleEn, 9],
       ["授課教師", course.teacher, 6],
@@ -76,8 +150,12 @@ export function indexRecommendationCourses<T extends SearchCourse>(courses: read
     const fields = sources.flatMap(([source, value, weight]): SearchField[] => value?.trim()
       ? [{ source, value: value.normalize("NFKC").replace(/\s+/gu, " ").trim(), normalized: normalize(value), weight }]
       : []);
-    return { course, fields };
+    const code = normalize(course.code).replace(/[\s-]+/gu, "");
+    return { course, fields, slot, code, pieces: undefined as unknown as PieceIndex };
   });
+  const pieces = new PieceIndex(entries);
+  for (const entry of entries) entry.pieces = pieces;
+  return entries;
 }
 
 function matchEvidence(field: SearchField, term: string, at: number, queryTerm: string, related: boolean, topic?: string): Evidence {
@@ -89,9 +167,13 @@ function matchEvidence(field: SearchField, term: string, at: number, queryTerm: 
   };
 }
 
-function match(fields: SearchField[], terms: readonly string[], queryTerm: string, related: boolean, topic?: string) {
+type MayContain = (term: string) => boolean;
+
+function match(fields: SearchField[], terms: readonly string[], queryTerm: string, related: boolean, topic?: string, mayContain?: MayContain) {
+  const possible = mayContain ? terms.filter(mayContain) : terms;
+  if (!possible.length) return;
   for (const field of fields) {
-    for (const term of terms) {
+    for (const term of possible) {
       const at = field.source === "課程標籤" ? (field.normalized === term ? 0 : -1) : indexOfTerm(field.normalized, term);
       if (at >= 0) return {
         score: field.weight * (related ? 0.55 : 1),
@@ -101,8 +183,9 @@ function match(fields: SearchField[], terms: readonly string[], queryTerm: strin
   }
 }
 
-function matchIntent(fields: SearchField[], { concept, term }: { concept: Concept; term: string }) {
-  return match(fields, concept.direct ?? concept.query, term, false, concept.topic) ?? match(fields, concept.related, term, true, concept.topic);
+function matchIntent(fields: SearchField[], { concept, term }: { concept: Concept; term: string }, mayContain?: MayContain) {
+  return match(fields, concept.direct ?? concept.query, term, false, concept.topic, mayContain)
+    ?? match(fields, concept.related, term, true, concept.topic, mayContain);
 }
 
 const queryFiller = /(?:相關的?|的課程?|大學部|研究所|英文授課|英語授課|中文授課|清大|政大)|\b(?:courses? about|courses? on)\b/gu;
@@ -170,6 +253,9 @@ function inferSubjects<T extends SearchCourse>(subject: string, index: ReturnTyp
   return selected.map(({ term }) => term);
 }
 
+// Same ordering as localeCompare(..., "zh-Hant"), without building a collator per comparison.
+const titleCollator = new Intl.Collator("zh-Hant");
+
 export function recommendCourses<T extends SearchCourse>(
   input: string,
   index: ReturnType<typeof indexRecommendationCourses<T>>,
@@ -200,21 +286,23 @@ export function recommendCourses<T extends SearchCourse>(
   const aliases = [core, ...inferred].flatMap((term) => languageTerms.get(term) ?? []);
   const terms = [...new Set([query, core, ...inferred, ...aliases, ...(inferred.length ? [] : fragments)].map((term) => term.trim()))]
     .filter((term) => term.length >= 2).slice(0, 10);
-  const ranked = index.flatMap(({ course, fields }) => {
-    const isCode = normalize(course.code).replace(/[\s-]+/gu, "") === code || offeringMatches.has(course.id);
+  const ranked = index.flatMap(({ course, fields, slot, code: courseCode, pieces }) => {
+    const isCode = courseCode === code || offeringMatches.has(course.id);
     if (isCode) return [{ course, score: 100, evidence: [{ source: "課號" as const, queryTerm: input, matchedTerm: code, excerpt: offeringMatches.has(course.id) ? input : course.code, related: false }] as Evidence[] }];
     if (codeQuery) return [];
+    const mayContain = (term: string) => pieces.mayContain(slot, term);
     const matched = intents.flatMap((intent) => {
-      const association = matchIntent(fields, intent);
+      const association = matchIntent(fields, intent, mayContain);
       return association ? [association] : [];
     });
-    const literal = match(fields, terms, query, false);
+    const literal = match(fields, terms, query, false, undefined, mayContain);
     if (!matched.length && !literal) return [];
     const evidence = matched.map((part) => part.evidence);
     if (literal && (!evidence.length || literal.score > Math.max(...matched.map((part) => part.score)))) evidence.push(literal.evidence);
     if (evidence.every(({ source }) => source !== "課程簡介" && source !== "課程目標／大綱")) {
       const syllabus = fields.filter(({ source }) => source === "課程簡介" || source === "課程目標／大綱");
-      const sourceEvidence = match(syllabus, terms, query, false) ?? intents.map((intent) => matchIntent(syllabus, intent)).find(Boolean);
+      const sourceEvidence = match(syllabus, terms, query, false, undefined, mayContain)
+        ?? intents.map((intent) => matchIntent(syllabus, intent, mayContain)).find(Boolean);
       if (sourceEvidence) evidence.push(sourceEvidence.evidence);
     }
     const titles = fields.filter(({ source }) => source === "課名");
@@ -228,7 +316,7 @@ export function recommendCourses<T extends SearchCourse>(
     return [{ course, score, evidence }];
   });
   return ranked.sort((left, right) => right.score - left.score
-    || left.course.titleZh.localeCompare(right.course.titleZh, "zh-Hant") || left.course.id.localeCompare(right.course.id))
+    || titleCollator.compare(left.course.titleZh, right.course.titleZh) || left.course.id.localeCompare(right.course.id))
     .map(({ course, evidence }): CourseRecommendation => ({
       id: course.id, evidence: evidence.slice(0, 5), ...(course.syllabusUrl ? { syllabusUrl: course.syllabusUrl } : {}),
     }));
