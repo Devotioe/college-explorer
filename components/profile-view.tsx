@@ -9,6 +9,7 @@ import { PROFILE_TABS, groupRecordsBySemester, parseProfileHash, profileHref, ty
 import type { TranscriptLibrary } from "../lib/transcript-review";
 import { AccountMenu } from "./account-menu";
 import { AuthDialog, type Account } from "./auth-dialog";
+import { SavedPathsPanel } from "./saved-paths-panel";
 import { TranscriptResult } from "./transcript-result";
 import { TranscriptDialog } from "./transcript-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
@@ -111,7 +112,7 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
         <p className="mt-1 text-sm">登入後可以管理帳號、上傳成績單、查看修課吉祥物與修課紀錄。</p>
         <button type="button" className="primary-action mt-4" onClick={() => setAuthOpen(true)}><LogIn size={16} aria-hidden="true" />登入 / 註冊</button>
       </section> : <Tabs value={tab} onValueChange={changeTab} className="mt-5">
-        <TabsList className="profile-tabs grid h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full grid-cols-3 gap-1 sm:inline-flex sm:w-fit" aria-label="個人檔案分頁">
+        <TabsList className="profile-tabs grid h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit" aria-label="個人檔案分頁">
           {PROFILE_TABS.map(({ id, label }) => <TabsTrigger key={id} value={id} className="h-9 flex-none px-3">{label}</TabsTrigger>)}
         </TabsList>
 
@@ -162,6 +163,10 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
             </ul>}
             <p className="mt-3 text-xs text-[var(--subtle-text)]">要重新命名成績單，可以在上傳視窗的歷史紀錄裡編輯。</p>
           </section>
+        </TabsContent>
+
+        <TabsContent value="paths" className="mt-3">
+          <SavedPathsPanel />
         </TabsContent>
 
         <TabsContent value="records" className="mt-3">

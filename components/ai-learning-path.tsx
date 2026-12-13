@@ -13,6 +13,7 @@ import {
 } from "../lib/ai-learning-path";
 import { profileHref } from "../lib/profile-records";
 import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
+import { savedSnapshot, type SavedPathMeta } from "../lib/ai-learning-path-saved";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import {
@@ -36,7 +37,10 @@ type AiPathResult = {
 };
 // Step one's reply: the skills, the questions worth asking and the signed token to send back.
 type StageOneReply = { skills: PathSkill[]; questions: SkillQuestion[]; token: string };
-type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: SwapStep[] };
+// The saved path this one is linked to. snapshot is what was last saved; null means "take the
+// current state as the saved one" (just opened from the account, before the layout was reconciled).
+type SavedLink = { id: string; name: string; snapshot: string | null };
+type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: SwapStep[]; saved?: SavedLink | null };
 
 const storageKey = "course-compass-ai-learning-path";
 // The retired generic questionnaire stored its answers here; they are removed on load.
@@ -96,8 +100,9 @@ function readStoredResult(): StoredPath | null {
   }
 }
 
-export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCourse }: {
+export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCourse, openSignIn }: {
   signedIn: boolean;
+  openSignIn: () => void;
   hasTranscript: boolean;
   openTranscript: () => void;
   openCourse: (courseId: string) => void;
@@ -116,12 +121,13 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const [pending, setPending] = useState<StageOneReply | null>(null);
   const [answers, setAnswers] = useState<SkillAnswers>({});
   const [error, setError] = useState("");
+  const [saved, setSaved] = useState<SavedLink | null>(null);
+  const [saveName, setSaveName] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState("");
 
   useEffect(() => {
-    queueMicrotask(() => {
-      try { localStorage.removeItem(retiredQuestionnaireKey); } catch { /* storage is optional */ }
-      const stored = readStoredResult();
-      if (!stored) return;
+    const apply = (stored: StoredPath, link: SavedLink | null) => {
       const start = parsePlanTerm(stored.startTerm);
       setResult(stored);
       setGoal(stored.goal);
@@ -131,8 +137,37 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
       const layout = start ? reconcileLayout(stored.manualLayout, applySwaps(stored.courses, swapped), planTerms(start, stored.semesters)) : null;
       setManualLayout(layout);
       setSwaps(layout ? swapped : []);
+      setSaved(link);
+    };
+    queueMicrotask(async () => {
+      try { localStorage.removeItem(retiredQuestionnaireKey); } catch { /* storage is optional */ }
+      const draft = readStoredResult();
+      // "?path=<id>" (from 我的學習路徑) opens a saved path in this view.
+      const pathId = new URLSearchParams(window.location.search).get("path");
+      if (pathId) {
+        window.history.replaceState(null, "", window.location.pathname + "?view=map");
+        const unsaved = draft && (!draft.saved || draft.saved.snapshot !== savedSnapshot({ ...draft, manualLayout: draft.manualLayout ?? null }));
+        if (!signedIn) {
+          setError("請先登入，才能開啟儲存的學習路徑。");
+          openSignIn();
+        } else if (!unsaved || window.confirm("目前的學習路徑有尚未儲存的內容，開啟儲存的路徑會取代它。要繼續嗎？")) {
+          try {
+            const response = await fetch("/api/learning-path/saved/" + encodeURIComponent(pathId));
+            const data = await response.json().catch(() => null) as { path?: SavedPathMeta & { result: StoredPath }; error?: string } | null;
+            if (!response.ok || !data?.path) throw new Error(data?.error ?? "無法開啟這條學習路徑。");
+            const { result: saved, ...meta } = data.path;
+            apply({ ...saved, semesters: meta.semesters, creditCap: meta.creditCap }, { id: meta.id, name: meta.name, snapshot: null });
+            return;
+          } catch (caught) {
+            setError(caught instanceof Error ? caught.message : "無法開啟這條學習路徑。");
+          }
+        }
+      }
+      if (draft) apply(draft, signedIn ? draft.saved ?? null : null);
     });
-  }, []);
+    // Runs once per mounted account (the page remounts this component when the account changes).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn]);
 
   const terms = useMemo(() => {
     const start = result && parsePlanTerm(result.startTerm);
@@ -150,8 +185,49 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
 
   useEffect(() => {
     if (!result) return;
-    try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout, swaps })); } catch { /* storage is optional */ }
-  }, [result, semesters, creditCap, manualLayout, swaps]);
+    // The unsaved draft: survives a reload, is replaced by the next generated or opened path.
+    try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout, swaps, saved })); } catch { /* storage is optional */ }
+  }, [result, semesters, creditCap, manualLayout, swaps, saved]);
+
+  // What a save would write; compared with the last saved snapshot to show saved / unsaved changes.
+  const snapshot = useMemo(
+    () => result ? savedSnapshot({ goal: result.goal, semesters, creditCap, courses: result.courses, manualLayout, swaps }) : "",
+    [result, semesters, creditCap, manualLayout, swaps],
+  );
+  useEffect(() => {
+    if (saved && saved.snapshot === null && snapshot) queueMicrotask(() => setSaved((current) => current && current.snapshot === null ? { ...current, snapshot } : current));
+  }, [saved, snapshot]);
+  const saveState = !result ? "none" : !signedIn ? "guest" : !saved ? "unsaved" : saved.snapshot === null || saved.snapshot === snapshot ? "saved" : "dirty";
+
+  // Saves the current path to the account: updates the linked one, or creates a new one.
+  const savePath = async (asNew: boolean) => {
+    if (!result) return;
+    if (!signedIn) { openSignIn(); return; }
+    setSaving(true);
+    setSaveMessage("");
+    const payload = { ...result, semesters, creditCap, manualLayout, swaps };
+    try {
+      const update = saved && !asNew;
+      const response = await fetch(update ? "/api/learning-path/saved/" + encodeURIComponent(saved.id) : "/api/learning-path/saved", {
+        method: update ? "PATCH" : "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(update ? { result: payload } : { name: saveName.trim() || undefined, result: payload }),
+      });
+      const data = await response.json().catch(() => null) as { path?: SavedPathMeta; error?: string } | null;
+      if (response.status === 404 && update) {
+        setSaved(null);
+        throw new Error("雲端找不到原本儲存的路徑（可能已刪除），請按「儲存」另存為新的路徑。");
+      }
+      if (!response.ok || !data?.path) throw new Error(data?.error ?? "儲存失敗，請稍後再試。");
+      setSaved({ id: data.path.id, name: data.path.name, snapshot });
+      setSaveName("");
+      setSaveMessage(update ? "已更新" : "已儲存");
+    } catch (caught) {
+      setSaveMessage(caught instanceof Error ? caught.message : "儲存失敗，請稍後再試。");
+    } finally {
+      setSaving(false);
+    }
+  };
+
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -313,6 +389,24 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         {result.transcript.excludedCourses > 0 && "・已排除 " + result.transcript.excludedCourses + " 門修過的課"}。調整學期數或學分上限會直接重排，不會重新呼叫 AI。</p>
       {(result.skipped ?? result.satisfiedGroups ?? []).length > 0 && <p className="text-sm" data-skipped>
         因為你已經修過相同或相近的課而略過：{(result.skipped ?? result.satisfiedGroups ?? []).map(({ title, takenTitles }) => title + "（已修 " + takenTitles.join("、") + "）").join("；")}。</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3 text-sm" data-save-state={saveState} aria-label="儲存學習路徑">
+        <span className="font-bold" role="status">
+          {saveState === "guest" ? "尚未儲存：登入後才能存到你的帳號，目前只暫存在這台裝置。"
+            : saveState === "unsaved" ? "尚未儲存，目前只暫存在這台裝置。"
+              : saveState === "saved" ? "已儲存「" + saved?.name + "」"
+                : "「" + saved?.name + "」有尚未儲存的變更"}
+        </span>
+        {saveState === "unsaved" && <input value={saveName} maxLength={80} onChange={(event) => setSaveName(event.target.value)} aria-label="學習路徑名稱"
+          placeholder="路徑名稱（選填，預設為目標與日期）" className="min-w-48 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2" />}
+        {saveState === "guest" && <Button type="button" size="sm" onClick={openSignIn}>登入後儲存</Button>}
+        {saveState === "unsaved" && <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "儲存中…" : "儲存"}</Button>}
+        {saveState === "dirty" && <>
+          <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "更新中…" : "更新"}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => savePath(true)}>另存新路徑</Button>
+        </>}
+        {saveState !== "guest" && <a className="font-bold underline" href={profileHref("paths")}>我的學習路徑</a>}
+        {saveMessage && <span className="w-full text-[var(--subtle-text)]" role="status">{saveMessage}</span>}
+      </div>
       <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-[var(--subtle-text)]">用課程左邊的把手拖曳，可調整學期內順序、換學期，或移進移出延伸選修；鍵盤可按空白鍵拿起、方向鍵移動。</span>
         {manualLayout && <button type="button" onClick={discardManual}

@@ -108,6 +108,25 @@ export const transcriptAnalysisSources = sqliteTable("transcript_analysis_source
   transcriptId: text("transcript_id").notNull().references(() => transcriptUploads.id, { onDelete: "cascade" }),
 }, (table) => [index("transcript_analysis_sources_transcript_id_idx").on(table.transcriptId)]);
 
+// AI learning paths a signed-in user saved: the full result plus the manual edits (drag layout and
+// swapped alternatives), stored as JSON. course_count is kept beside it so the list needs no parsing.
+export const aiLearningPaths = sqliteTable(
+  "ai_learning_paths",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull().references(() => passwordUsers.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    goal: text("goal").notNull(),
+    semesters: integer("semesters").notNull(),
+    creditCap: integer("credit_cap").notNull(),
+    courseCount: integer("course_count").notNull(),
+    result: text("result").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [index("ai_learning_paths_user_updated_idx").on(table.userId, table.updatedAt)],
+);
+
 export const transcriptCourseRows = sqliteTable(
   "transcript_course_rows",
   {

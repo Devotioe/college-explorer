@@ -24,7 +24,7 @@
 - 瀏覽器端的課程收藏清單
 - 亮色／暗色主題與響應式版面
 - Cloudflare D1 課程資料與分批 bootstrap
-- 使用網站 Email 帳號儲存、載入、改名及刪除學習路徑
+- 使用網站 Email 帳號儲存、載入、改名及刪除 AI 學習路徑（含手動排序與換課），個人檔案的「我的學習路徑」集中管理；舊的「課程地圖」儲存仍在
 - Email／密碼註冊、登入與安全工作階段（scrypt、相容既有 PBKDF2 帳號、HttpOnly cookie）
 - 在瀏覽器直接匯入政大 `exportStudentData.json`，用同一個核對畫面確認後儲存課程
 - 政大成績單 PDF／圖片 OCR、上下學期成績並排核對與保存
@@ -128,7 +128,7 @@ hooks/use-course-catalog.ts 課程 bootstrap、完整目錄載入、分頁探索
 lib/                        領域邏輯（搜尋推薦、課程地圖、必修、成績單解析、修課分析、帳號）
 data/                       課程與評價資料快照（JSON、CSV、SQLite 存檔）
 db/                         Drizzle schema 與 D1 連線（getDb）
-drizzle/                    D1 migrations（0000–0005）
+drizzle/                    D1 migrations（0000–0006）
 scripts/                    資料更新腳本、OCR 前處理、vinext／Sites 工具腳本
 tests/                      單元測試
 worker/index.ts             Worker 進入點，轉交給 vinext 的 fetch handler
@@ -154,6 +154,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `GET\|POST /api/courses/bootstrap` | 查詢及分批匯入 seed 到 D1 | `data/course-seed.json` |
 | `POST /api/semantic-search` | 自然語言概念檢索，回傳命中來源片段 | `data/course-seed.json` |
 | `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
+| `GET\|POST /api/learning-path/saved`、`GET\|PATCH\|DELETE /api/learning-path/saved/:id` | 已儲存的 AI 學習路徑：列表、建立、開啟、改名／儲存修改、刪除（全部限本人，未登入回 401） | D1 `ai_learning_paths` |
 | `GET\|POST /api/maps`、`PATCH\|DELETE /api/maps/:id` | 個人推薦地圖 | D1 |
 | `POST /api/learning-path/ai` | AI 學習路徑：拆解目標、檢索候選課、挑課並排學期（登入時排除已修課） | OpenAI + `data/course-seed.json` + D1 成績單 |
 | `POST /api/learning-path/ai/skills` | AI 學習路徑第一步：拆解目標、判斷程度，並針對不確定的能力產生問卷（回傳簽章 token） | OpenAI + D1 成績單 |
@@ -180,6 +181,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `course_topics` | 課程與主題對照 |
 | `password_users`、`password_sessions` | Email 帳號（PBKDF2 雜湊）與工作階段（HttpOnly cookie `course_compass_session`） |
 | `recommendation_maps` | 個人推薦地圖，內容以 JSON 字串存在 `payload` |
+| `ai_learning_paths` | 已儲存的 AI 學習路徑：名稱、目標、學期數、學分上限、課程數、完整結果 JSON（含手動排序 `manualLayout` 與換課 `swaps`）、建立／更新時間；隨帳號刪除而刪除 |
 | `transcript_uploads`、`transcript_course_rows` | 已確認的成績單（檔名、本科系、入學年度）與其課程列（學期、課名、課號、學分、成績） |
 | `transcript_analysis_sources` | 每位使用者目前用來分析的成績單 |
 
@@ -251,6 +253,7 @@ python -m unittest discover -s tests -p 'test_*.py'
 - `GET|POST /api/courses/bootstrap`：查詢及分批匯入 seed
 - `GET|POST /api/maps`：取得及建立個人推薦地圖
 - `PATCH|DELETE /api/maps/:id`：改名及刪除個人推薦地圖
+- `GET|POST /api/learning-path/saved`、`GET|PATCH|DELETE /api/learning-path/saved/:id`：已儲存的 AI 學習路徑（只處理目前登入者自己的資料）
 - `POST /api/semantic-search`：用公開課程資料中的課名、標籤、完整簡介及目標／大綱檢索，依命中概念和欄位排序並回傳來源片段
 - `POST /api/auth/register|login|logout`、`GET /api/auth/me`：帳號與登入工作階段
 - `POST /api/ocr/transcript`：成績單 OCR 與政大課程比對
@@ -405,7 +408,7 @@ npm run start
 
 ## 本機 D1 初始化
 
-新下載的專案先執行 `npm run build`，產生 Wrangler 使用的 `dist/server/wrangler.json`。接著在專案根目錄依順序執行下列六行，建立本機課程、帳號、地圖和成績單的資料表。這些指令可直接在 PowerShell、macOS 或 Linux 的終端機執行。
+新下載的專案先執行 `npm run build`，產生 Wrangler 使用的 `dist/server/wrangler.json`。接著在專案根目錄依順序執行下列七行，建立本機課程、帳號、地圖、成績單和學習路徑的資料表。這些指令可直接在 PowerShell、macOS 或 Linux 的終端機執行。
 
 ```bash
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_silly_apocalypse.sql
@@ -414,6 +417,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0003_fearless_unicorn.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0004_transcript_home_department.sql
 node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0005_transcript_analysis_source.sql
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0006_ai_learning_paths.sql
 ```
 
 已有本機資料庫的同學，只需依順序執行尚未套用的 migration。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
@@ -442,18 +446,20 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 已修課程與禁選名單：伺服器在 LLM 之前先建立禁選名單——學生修過的課，加上和修過的課「高信心等價」（上述分組判定為同組、且是直接配對）的候選，整個從候選集移除，LLM 不可能選到（`buildBanList`）。已修課程另外放在給 LLM 的「已修課程背景」區段（課名＋簡短目標，其餘只列課名），唯讀、不可選，用來讓它跳過已會的基礎。LLM 回答後伺服器再丟掉任何禁選或已修的 id（`dropBannedCourses`）。回應的 `skipped` 列出略過的課與對應的已修課，前端以一行說明顯示。
 - 程度判斷：步驟 A 會收到「學生背景」（已修課程與成績），每項能力多輸出 `current_level`（入門／有基礎／進階）、一句 `level_basis` 與 `level_confident`（修課紀錄是否足以明確判斷）。沒有任何資料就是入門且一律「不確定」。關鍵字會對應目前程度的下一步；對「有基礎」或「進階」的能力，只被這些能力命中的入門／概論／基礎類候選課（`skipFoundationCandidates`，候選不足 8 門時不過濾）會被濾掉，步驟 C 也會被告知各能力的程度。前端在能力標籤旁顯示「目前：有基礎」與判斷依據。
 - 針對目標的小問卷（取代舊的通用問卷）：流程分兩步，總共仍只有兩次 LLM 呼叫。第一步 `POST /api/learning-path/ai/skills` 跑步驟 A，除了能力與程度，還讓模型針對 `level_confident=false` 的能力出 2–5 題貼近目標的單選題（json_schema：`questions[]` 的 `skill`、`question`、`options[{label, level}]`），每個選項對應一個程度。伺服器用 `validateStageOne` 驗證：題目只留給「不確定」的能力、每能力最多一題、2–4 個有效選項、最多 5 題；沒有成績單時所有能力都算不確定。回傳 `skills`、`questions` 與一個簽章 token（`lib/ai-learning-path-token.ts`，HMAC-SHA256，金鑰由 `OPENAI_API_KEY` 衍生，30 分鐘有效，綁定目標與使用者，內含已驗證的步驟 A 結果與用量）。沒有任何題目時前端直接進第二步，不跳視窗；有題目時跳出 shadcn Dialog，每題可選答案或「略過這題」，也可以「全部略過」。第二步 `POST /api/learning-path/ai` 帶 `skillsToken` 與 `answers`（`{題目 id: 選項序號}`）：伺服器驗證 token（偽造、過期、換目標或換使用者回 400 `STAGE_ONE_INVALID`），不重跑步驟 A，用 `applyAnswers` 把答案決定性地套到程度上——修課紀錄已能明確判斷（`confident`）的能力不會被答案改動（修課紀錄優先），其餘能力的程度與依據改為「你的回答：「…」」，再接檢索、步驟 C 與排課。不帶 token 直接呼叫主 API 時，步驟 A 會在內部執行、不問問題。舊版通用問卷（經驗、數學、風格、負擔、補充）已移除；舊的 localStorage 問卷答案（`course-compass-ai-learning-path-questionnaire`）會在載入時清掉，舊的已存路徑結果照常可用。
+- 儲存與管理：產生結果下方有一列儲存狀態。登入後按「儲存」會把目前的路徑（包含手動排序、換掉的課、學期數與學分上限）存進 `ai_learning_paths`，名稱預設是「目標 · 日期」，也可以先自己命名；已儲存的路徑有改動時顯示「有尚未儲存的變更」，可「更新」原本那條或「另存新路徑」。未登入時顯示「尚未儲存」並提示登入。localStorage（`course-compass-ai-learning-path`）只當作尚未儲存的草稿，會記住它對應的已儲存路徑。每位使用者最多 30 條，單條結果上限 400,000 字元。管理在 `/profile#paths`（見下方）；「開啟」會連到 `/?view=map&path=<id>`，把儲存的路徑載入學習路徑頁，若目前有未儲存的內容會先詢問。API：`/api/learning-path/saved`（伺服端用 `lib/ai-learning-path-saved.ts` 驗證並只保留已知欄位，每個查詢都限定在目前登入的使用者）。
 - 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
-- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`、`tests/ai-learning-path-questions.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、程度、針對目標的問題驗證與套用、token 簽章）。
-- 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
+- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`、`tests/ai-learning-path-questions.test.mjs`、`tests/ai-learning-path-saved.test.mjs`、`tests/saved-paths-api.test.mjs`（需要執行中的伺服器與兩個帳號，環境變數 SAVED_PATHS_API_BASE、SAVED_PATHS_USER_A、SAVED_PATHS_USER_B 為 email:password，沒設定就略過）（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、程度、針對目標的問題驗證與套用、token 簽章）。
+- 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果不會存進 `recommendation_maps`，而是存在 `ai_learning_paths`（見下一條）。
 
 ## 個人檔案與帳號選單
 
-- 右上角的頭像（`components/account-menu.tsx`）：已登入時點開選單，有「我的檔案、上傳成績單、我的修課紀錄、登出」，各自連到 `/profile` 的對應分頁（`#account`、`#transcripts`、`#records`）；未登入時是「登入 / 註冊」按鈕，開啟原本的登入視窗（`components/auth-dialog.tsx`）。選單使用 Radix 的 DropdownMenu，支援鍵盤與觸控。頭像顯示修課紀錄中領先系所的吉祥物，並列時顯示第一個，沒有可用吉祥物時顯示名字縮寫。
-- `/profile`（`app/profile/page.tsx` 伺服端讀取使用者與成績單庫，`components/profile-view.tsx` 負責互動）有三個分頁：
+- 右上角的頭像（`components/account-menu.tsx`）：已登入時點開選單，有「我的檔案、上傳成績單、我的修課紀錄、我的學習路徑、登出」，各自連到 `/profile` 的對應分頁（`#account`、`#transcripts`、`#records`、`#paths`）；未登入時是「登入 / 註冊」按鈕，開啟原本的登入視窗（`components/auth-dialog.tsx`）。選單使用 Radix 的 DropdownMenu，支援鍵盤與觸控。頭像顯示修課紀錄中領先系所的吉祥物，並列時顯示第一個，沒有可用吉祥物時顯示名字縮寫。
+- `/profile`（`app/profile/page.tsx` 伺服端讀取使用者與成績單庫，`components/profile-view.tsx` 負責互動）有四個分頁：
   - 帳號資訊：顯示名稱與 Email、登出。後端目前沒有修改帳號資料的 API，所以只讀。
   - 成績單：開啟原本的上傳視窗（JSON 優先，OCR 備援），並列出所有成績單，可設為「使用中」（`PATCH /api/transcripts/:id`）、查看分析（`/transcripts/:id`）或刪除。AI 學習路徑與課程地圖讀取的是使用中的那份。
   - 我的修課紀錄：上方是完整的成績單分析（吉祥物結果、系所修課分布、科目與對應系所），與 `/transcripts/:id` 共用 `components/transcript-result.tsx`；下方是使用中成績單依學期分組的修課紀錄，含學分、成績、狀態與每學期／總計的修習學分、實得學分、加權平均（`lib/profile-records.ts`）。舊連結 `#mascot` 會開啟這個分頁。
   - 吉祥物只看修課紀錄的系所分布，不看本系：單一系所領先時顯示它的吉祥物；多個系所並列最多時，並列系所的吉祥物圖並排顯示（`profileMascots`）。
+  - 我的學習路徑（`#paths`，`components/saved-paths-panel.tsx`）：列出已儲存的 AI 學習路徑，顯示名稱、目標、學期數、課程數與更新時間；可「開啟」（到學習路徑頁載入並繼續編輯）、「重新命名」與「刪除」（會先確認）。
   - 未登入時顯示登入提示。
 - 首頁只留一個小連結：學習路徑頁的「管理成績單」與 AI 學習路徑的「到個人檔案匯入成績」會連到 `/profile#transcripts`；原本的首頁上傳按鈕、頭像旁的登出鈕與底部的修課分布面板都移到個人檔案。
 

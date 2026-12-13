@@ -370,7 +370,8 @@ export default function Home() {
   useEffect(() => {
     queueMicrotask(() => {
       setTheme(readStoredTheme(localStorage));
-      if (new URLSearchParams(window.location.search).get("view") === "map") setView("map");
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("view") === "map" || params.has("path")) setView("map");
     });
   }, []);
 
@@ -601,7 +602,8 @@ export default function Home() {
             activeFileName={activeTranscript?.fileName} signedIn={Boolean(account)} catalog={catalogCourses} compare={compare}
             changeComparison={(slot, course) => setComparison((current) => slot === 0 ? [course, current[1]] : [current[0], course])} />
           <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
-            openTranscript={openTranscriptFlow} openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />
+            openTranscript={openTranscriptFlow} openSignIn={() => setAuthPurpose("map")}
+            openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} />
           <CourseSemesterPlan target={selected} catalog={catalogCourses} completedRows={transcriptCourses}
             show={mapBranches.some(({ relation }) => relation === "official")} openDetails={setCourseDetailsOpen} />
           <DepartmentCoursePlan key={`department-${account?.id ?? "guest"}`} catalog={catalogCourses} completedRows={transcriptCourses}

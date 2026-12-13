@@ -15,11 +15,11 @@ test("profile hash picks a tab and falls back to the account tab", () => {
 });
 
 test("every menu entry points at an existing tab, in the order the user asked for", () => {
-  assert.deepEqual(ACCOUNT_MENU_ITEMS.map(({ label }) => label), ["我的檔案", "上傳成績單", "我的修課紀錄"]);
+  assert.deepEqual(ACCOUNT_MENU_ITEMS.map(({ label }) => label), ["我的檔案", "上傳成績單", "我的修課紀錄", "我的學習路徑"]);
   for (const { href, id } of ACCOUNT_MENU_ITEMS) {
     assert.equal(parseProfileHash(href.split("#")[1]), id);
     assert.ok(PROFILE_TABS.some((tab) => tab.id === id));
-  assert.deepEqual(PROFILE_TABS.map(({ label }) => label), ["帳號資訊", "成績單", "我的修課紀錄"]);
+  assert.deepEqual(PROFILE_TABS.map(({ label }) => label), ["帳號資訊", "成績單", "我的修課紀錄", "我的學習路徑"]);
   }
 });
 

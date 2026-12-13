@@ -1,6 +1,6 @@
 "use client";
 
-import { ClipboardList, LogIn, LogOut, UploadCloud, UserRound } from "lucide-react";
+import { ClipboardList, LogIn, Route, LogOut, UploadCloud, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 import { mascotIconPath } from "../lib/nccu-study-profile";
 import { ACCOUNT_MENU_ITEMS, accountInitials, type ProfileTab } from "../lib/profile-records";
@@ -11,6 +11,7 @@ const menuIcons: Record<ProfileTab, ReactNode> = {
   account: <UserRound size={16} aria-hidden="true" />,
   transcripts: <UploadCloud size={16} aria-hidden="true" />,
   records: <ClipboardList size={16} aria-hidden="true" />,
+  paths: <Route size={16} aria-hidden="true" />,
 };
 
 // The avatar at the top right. Signed in: a menu with the profile sections and logout. Signed out:

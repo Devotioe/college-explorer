@@ -5,6 +5,7 @@ export const PROFILE_TABS = [
   { id: "account", label: "帳號資訊" },
   { id: "transcripts", label: "成績單" },
   { id: "records", label: "我的修課紀錄" },
+  { id: "paths", label: "我的學習路徑" },
 ] as const;
 export type ProfileTab = (typeof PROFILE_TABS)[number]["id"];
 
@@ -28,6 +29,7 @@ export const ACCOUNT_MENU_ITEMS = [
   { id: "account", label: "我的檔案", href: profileHref("account") },
   { id: "transcripts", label: "上傳成績單", href: profileHref("transcripts") },
   { id: "records", label: "我的修課紀錄", href: profileHref("records") },
+  { id: "paths", label: "我的學習路徑", href: profileHref("paths") },
 ] as const;
 
 // One or two characters for the avatar: the first character of a Chinese name, or the initials of
