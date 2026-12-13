@@ -45,6 +45,76 @@
       "breakpoints": true
     },
     {
+      "idx": 6,
+      "version": "6",
+      "when": 1797146189422,
+      "tag": "0006_course_list_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797146496224,
+      "tag": "0007_course_seed_229f6966_1",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797146496225,
+      "tag": "0008_course_seed_229f6966_2",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797146496226,
+      "tag": "0009_course_seed_229f6966_3",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797146496227,
+      "tag": "0010_course_seed_229f6966_4",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797146496228,
+      "tag": "0011_course_seed_229f6966_5",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797146496229,
+      "tag": "0012_course_seed_229f6966_6",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797146496230,
+      "tag": "0013_course_seed_229f6966_7",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1797146496231,
+      "tag": "0014_course_seed_229f6966_8",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1797146496232,
+      "tag": "0015_course_seed_229f6966_9",
+      "breakpoints": true
+    },
+    {
       "idx": 16,
       "version": "6",
       "when": 1797147515681,

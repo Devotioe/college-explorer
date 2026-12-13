@@ -1,4 +1,5 @@
 import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
 
 export const courses = sqliteTable(
   "courses",
@@ -20,7 +21,11 @@ export const courses = sqliteTable(
     offeredTerms: text("offered_terms"),
     requirement: text("requirement"),
   },
-  (table) => [index("courses_school_idx").on(table.school), index("courses_code_idx").on(table.code)],
+  (table) => [
+    index("courses_school_idx").on(table.school), index("courses_code_idx").on(table.code),
+    // 課程列表的預設排序（學校、課號、id），分頁時不用每次排序整個目錄。
+    index("courses_list_order_idx").on(table.school, table.code, table.id),
+  ],
 );
 
 export const courseOfferings = sqliteTable(
@@ -36,7 +41,11 @@ export const courseOfferings = sqliteTable(
     capacity: integer("capacity"),
     source: text("source").notNull(),
   },
-  (table) => [index("course_offerings_course_id_idx").on(table.courseId), index("course_offerings_semester_idx").on(table.semester)],
+  (table) => [
+    index("course_offerings_course_id_idx").on(table.courseId), index("course_offerings_semester_idx").on(table.semester),
+    // 每門課「最新一筆開課資料」（依學期新到舊、再依 id）可以直接從索引取得。
+    index("course_offerings_latest_idx").on(table.courseId, sql`${table.semester} desc`, table.id),
+  ],
 );
 
 export const courseTopics = sqliteTable(

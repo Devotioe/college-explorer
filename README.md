@@ -23,7 +23,7 @@
 - 依已收錄的系所及入學年度比對系定必修
 - 瀏覽器端的課程收藏清單
 - 亮色／暗色主題與響應式版面
-- Cloudflare D1 課程資料與分批 bootstrap
+- Cloudflare D1 課程資料（部署時由 migration 匯入）
 - 使用網站 Email 帳號儲存、載入、改名及刪除 AI 學習路徑（含手動排序與換課），個人檔案的「我的學習路徑」集中管理
 - Email／密碼註冊、登入與安全工作階段（scrypt、相容既有 PBKDF2 帳號、HttpOnly cookie）
 - 在瀏覽器直接匯入政大 `exportStudentData.json`，用同一個核對畫面確認後儲存課程
@@ -113,18 +113,18 @@ app/
   layout.tsx                根版面與 metadata
   transcripts/[id]/page.tsx 已確認成績單的結果頁（伺服器元件，需登入）
   api/
-    courses/                課程列表、詳情、seed 匯入 bootstrap
+    courses/                課程列表、詳情、課程資料就緒狀態
     semantic-search/        自然語言概念檢索
     auth/                   註冊、登入、登出、目前使用者
     ocr/transcript/         成績單 OCR 與課名校正
     transcripts/            已確認成績單的保存、清單與管理
 components/                 課程比較、課表、學習路徑／系定必修、成績單對話框
 components/ui/              shadcn/ui 元件
-hooks/use-course-catalog.ts 課程 bootstrap、完整目錄載入、分頁探索
+hooks/use-course-catalog.ts 課程資料就緒檢查、完整目錄載入、分頁探索
 lib/                        領域邏輯（搜尋推薦、課程地圖、必修、成績單解析、修課分析、帳號）
 data/                       課程與評價資料快照（JSON、CSV、SQLite 存檔）
 db/                         Drizzle schema 與 D1 連線（getDb）
-drizzle/                    D1 migrations（0000–0007）
+drizzle/                    D1 migrations：資料表（0000–0006、0016–0017）與課程目錄資料（0007–0015，course_seed）
 scripts/                    資料更新腳本、OCR 前處理、vinext／Sites 工具腳本
 tests/                      單元測試
 worker/index.ts             Worker 進入點，轉交給 vinext 的 fetch handler
@@ -135,7 +135,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 
 - `app/page.tsx` 是單一 client component，用 `useState` 管理 `view`（`discover`、`map`、`favorites`、`plan`），沒有另外的狀態管理或路由函式庫。`/?view=map` 開啟學習路徑（AI 路徑與已儲存的路徑）。「探索」有兩種方式，`exploreMode` 為 `list`（課程列表）或 `map`（課程地圖：目標課、官方先修與後續課程、系定必修）；`/?mode=map` 直接開啟探索的課程地圖，舊的 `?map=<id>` 連結（已儲存的課程地圖已移除）只會開啟課程地圖，課程詳情的「設為學習地圖目標」也會切到這裡。以前放在學習路徑頁上方的課程地圖已搬到探索，舊的 `/?view=map` 連結仍可用，只是不再顯示課程地圖。
 - 課程資料透過 `hooks/use-course-catalog.ts` 取得：
-  - `useCourseCatalogBootstrap`：呼叫 `/api/courses/bootstrap`，必要時分批把 seed 匯入 D1。
+  - `useCourseCatalogBootstrap`：呼叫 `/api/courses/bootstrap` 確認 D1 的課程和 seed 一致（只讀，不會寫入）。
   - `useCourseDiscovery`：探索頁分頁查詢。有查詢字串時先呼叫 `POST /api/semantic-search`，沒有結果或失敗時改用 `GET /api/courses?q=`。
   - `useFullCourseCatalog`：學習路徑、收藏、課表需要時，以每頁 500 筆載入完整課程目錄。
 - 收藏（`course-compass-favorites`）、課表（`course-compass-plan`）與主題（`course-compass-theme`）存在瀏覽器 `localStorage`。
@@ -147,7 +147,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | --- | --- | --- |
 | `GET /api/courses` | 課程分頁、關鍵字搜尋與學校／層級／語言篩選 | D1 |
 | `GET /api/courses/:id` | 課程詳情、簡介與學習成效重點、政大開課班次、Dcard 教師心得 | D1 + `data/` 快照 |
-| `GET\|POST /api/courses/bootstrap` | 查詢及分批匯入 seed 到 D1 | `data/course-seed.json` |
+| `GET /api/courses/bootstrap` | 查詢 D1 的課程是否和 seed 一致（只讀） | `data/course-seed.json` |
 | `POST /api/semantic-search` | 自然語言概念檢索，回傳命中來源片段 | `data/course-seed.json` |
 | `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
 | `GET\|POST /api/learning-path/saved`、`GET\|PATCH\|DELETE /api/learning-path/saved/:id` | 已儲存的 AI 學習路徑：列表、建立、開啟、改名／儲存修改、刪除（全部限本人，未登入回 401） | D1 `ai_learning_paths` |
@@ -162,7 +162,6 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 補充：
 
 - 語意搜尋並非 embedding 或 LLM，而是 `lib/course-recommendations.ts` 內建的中英文概念與別名規則加權比對。
-- `POST /api/courses/bootstrap` 沒有管理權限限制（見「Current limitations」）。
 
 ### 資料
 
@@ -200,9 +199,10 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 **課程探索**
 
 1. `scripts/` 的資料更新腳本產生 `data/course-seed.json` 等快照。
-2. 首頁載入時，`/api/courses/bootstrap` 檢查 D1 的課程數是否與 seed 一致，不一致就分批匯入。
-3. 探索頁依查詢字串走語意檢索或 D1 關鍵字查詢，回傳的列表項目由 `lib/course-list-item.ts` 補上延伸建議、政大班次課號等。
-4. 開啟課程詳情時呼叫 `/api/courses/:id`，合併 D1 內容與快照中的重點、開課班次和 Dcard 心得。
+2. 執行 `npm run courses:migration`，把 seed 的新增、修改和刪除寫成 `drizzle/` 的資料 migration（第一次是完整目錄，之後只寫有變動的課程）。部署時 Sites 套用 `drizzle/` 的 migrations，課程目錄就在這時寫入 D1；訪客的請求只讀不寫。單元測試（見[測試](#測試)）會檢查 seed 改了卻沒產生 migration 的情況。
+3. 首頁載入時，`/api/courses/bootstrap` 只確認 D1 的課程和 seed 一致，不一致就顯示「課程資料尚未匯入」。
+4. 探索頁依查詢字串走語意檢索或 D1 關鍵字查詢，回傳的列表項目由 `lib/course-list-item.ts` 補上延伸建議、政大班次課號等。
+5. 開啟課程詳情時呼叫 `/api/courses/:id`，合併 D1 內容與快照中的重點、開課班次和 Dcard 心得。
 
 **學習路徑與必修**
 
@@ -238,13 +238,13 @@ node --experimental-strip-types --test tests/*.test.mjs
 python -m unittest discover -s tests -p 'test_*.py'
 ```
 
-第一行涵蓋搜尋推薦、課程地圖、課表、課程比較、必修、政大開課班次、修課分析、成績單核對與 Dcard 資料處理等 `lib/` 模組。第二行測試 OCR 前處理腳本，請用已安裝 OpenCV 與 NumPy 的 Python 執行。Python 測試會產生 `__pycache__/` 資料夾，目前未列入 `.gitignore`。
+第一行涵蓋課程資料 migration 是否跟 seed 一致、搜尋推薦、課程地圖、課表、課程比較、必修、政大開課班次、修課分析、成績單核對與 Dcard 資料處理等 `lib/` 模組。第二行測試 OCR 前處理腳本，請用已安裝 OpenCV 與 NumPy 的 Python 執行。Python 測試會產生 `__pycache__/` 資料夾，目前未列入 `.gitignore`。
 
 主要 API：
 
 - `GET /api/courses`：課程分頁、搜尋與條件篩選
 - `GET /api/courses/:id`：課程詳情、簡介與學習成效重點，以及通過配對檢查的政大 Dcard 教師心得
-- `GET|POST /api/courses/bootstrap`：查詢及分批匯入 seed
+- `GET /api/courses/bootstrap`：查詢課程資料是否就緒（只讀）
 - `GET|POST /api/learning-path/saved`、`GET|PATCH|DELETE /api/learning-path/saved/:id`：已儲存的 AI 學習路徑（只處理目前登入者自己的資料）
 - `POST /api/semantic-search`：用公開課程資料中的課名、標籤、完整簡介及目標／大綱檢索，依命中概念和欄位排序並回傳來源片段
 - `POST /api/auth/register|login|logout`、`GET /api/auth/me`：帳號與登入工作階段（`user.homeSchool` 是本校）
@@ -317,7 +317,7 @@ OCR 預設使用 `gpt-4.1`。如需指定其他模型，可在 `.dev.vars` 加�
 npm run dev
 ```
 
-開啟 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。第一次開啟時，首頁會從 repo 附帶的資料分批匯入課程，等課程列表顯示後再使用。實際連接埠以終端機印出的 `Local` 網址為準。
+開啟 [http://127.0.0.1:5173/](http://127.0.0.1:5173/)。課程目錄已在初始化本機 D1 時寫入。實際連接埠以終端機印出的 `Local` 網址為準。
 
 ### 5. 測試成績單辨識
 
@@ -395,20 +395,34 @@ npm run start
 
 ## 本機 D1 初始化
 
-新下載的專案先執行 `npm run build`，產生 Wrangler 使用的 `dist/server/wrangler.json`。接著在專案根目錄依順序執行下列七行，建立本機課程、帳號、地圖、成績單和學習路徑的資料表。這些指令可直接在 PowerShell、macOS 或 Linux 的終端機執行。
+新下載的專案在根目錄執行下面兩行：先建置，產生 Wrangler 使用的 `dist/server/wrangler.json`；再依順序套用 `drizzle/` 的所有 migrations，建立課程、帳號、成績單和學習路徑的資料表，並寫入課程目錄。這兩行可直接在 PowerShell、macOS 或 Linux 的終端機執行，約需一分鐘。
 
 ```bash
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_silly_apocalypse.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0001_lethal_gressill.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0002_sloppy_risque.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0003_fearless_unicorn.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0004_transcript_home_department.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0005_transcript_analysis_source.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0006_ai_learning_paths.sql
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0007_home_school.sql
+npm run install:ci
+npm run build
+npm run db:migrate:local
 ```
 
-已有本機資料庫的同學，只需依順序執行尚未套用的 migration。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
+注意 migration 編號：0006（課程列表索引）與 0007–0015（課程目錄資料）來自 main 的部署時匯入，AI 學習路徑（`ai_learning_paths`）和本校設定（`password_users.home_school`）的 migration 是 `0016_ai_learning_paths` 與 `0017_home_school`。如果你的本機資料庫是舊版說明用手動指令套用過 AI 學習路徑或本校的 migration（當時編號是 0006、0007），資料表欄位已經在了，請先把這兩個記為已套用再執行 `npm run db:migrate:local`：
+
+```bash
+node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --command "INSERT OR IGNORE INTO d1_migrations (name) VALUES ('0016_ai_learning_paths.sql'), ('0017_home_school.sql')"
+```
+
+之後拉下新版本時再執行一次 `npm run db:migrate:local`，只會套用還沒套用過的 migration（紀錄在本機資料庫的 `d1_migrations` 表）。以前依舊版說明手動執行過 0000–0005 的本機資料庫，第一次執行時會自動記為已套用。若修改了資料表結構並需要產生新的 migration，可執行 `npm run db:generate`。[Cloudflare D1 migrations 說明](https://developers.cloudflare.com/d1/reference/migrations/)
+
+### 更新課程資料
+
+`scripts/` 的資料更新腳本改了 `data/course-seed.json` 之後，執行：
+
+```bash
+npm run courses:migration
+npm run db:migrate:local
+```
+
+第一行比對 `drizzle/meta/course-seed-state.json`，把新增、修改和刪除的課程寫成新的資料 migration；第二行套用到本機。提交 `drizzle/` 的變更，建置並部署後，Sites 會在部署時套用到線上 D1。
+
+課程清單和課程詳細頁的回應會記在 Worker 記憶體裡（`lib/catalog-response-cache.ts`），每個請求先讀 `d1_migrations` 的筆數當版本，套用新的 migration 後就自動改用新資料，不用重新啟動。
 
 ## AI 學習路徑（v1，政大）
 
@@ -479,7 +493,6 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - Dcard 教師心得目前涵蓋政大部分課程，依可取得且能配對的公開來源逐步擴充。
 - 正式上線前仍需加入註冊／登入 rate limit、Email 驗證及忘記密碼流程。
 - 已有 `lib/` 領域邏輯與 Dcard 資料處理的單元測試，API route 與前端元件尚無自動化測試。
-- 課程 bootstrap API 上線前仍需加入管理權限限制。
 
 ## Roadmap
 

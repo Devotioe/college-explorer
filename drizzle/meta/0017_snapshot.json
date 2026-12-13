@@ -188,6 +188,15 @@
             "semester"
           ],
           "isUnique": false
+        },
+        "course_offerings_latest_idx": {
+          "name": "course_offerings_latest_idx",
+          "columns": [
+            "course_id",
+            "\"semester\" desc",
+            "id"
+          ],
+          "isUnique": false
         }
       },
       "foreignKeys": {
@@ -391,6 +400,15 @@
           "name": "courses_code_idx",
           "columns": [
             "code"
+          ],
+          "isUnique": false
+        },
+        "courses_list_order_idx": {
+          "name": "courses_list_order_idx",
+          "columns": [
+            "school",
+            "code",
+            "id"
           ],
           "isUnique": false
         }

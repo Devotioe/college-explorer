@@ -2,7 +2,7 @@
   "version": "6",
   "dialect": "sqlite",
   "id": "be4edb7f-5699-4072-88c0-631b1130a53c",
-  "prevId": "2fd15f4b-b395-4524-86e7-0fa3fc7b7b52",
+  "prevId": "585273aa-38d4-4301-8ff4-ce35dc2a256d",
   "tables": {
     "ai_learning_paths": {
       "name": "ai_learning_paths",
@@ -186,6 +186,15 @@
           "name": "course_offerings_semester_idx",
           "columns": [
             "semester"
+          ],
+          "isUnique": false
+        },
+        "course_offerings_latest_idx": {
+          "name": "course_offerings_latest_idx",
+          "columns": [
+            "course_id",
+            "\"semester\" desc",
+            "id"
           ],
           "isUnique": false
         }
@@ -391,6 +400,15 @@
           "name": "courses_code_idx",
           "columns": [
             "code"
+          ],
+          "isUnique": false
+        },
+        "courses_list_order_idx": {
+          "name": "courses_list_order_idx",
+          "columns": [
+            "school",
+            "code",
+            "id"
           ],
           "isUnique": false
         }
