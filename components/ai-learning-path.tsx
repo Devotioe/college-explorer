@@ -9,11 +9,12 @@ import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, Loader2, RotateCcw, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
-  DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathSkill,
+  DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathSkill, type SkillAnswers, type SkillQuestion,
 } from "../lib/ai-learning-path";
 import { profileHref } from "../lib/profile-records";
 import { applySwaps, swapAlternative, type SwapStep } from "../lib/ai-learning-path-alternatives";
-import { QUESTIONNAIRE, hasAnswers, normalizeQuestionnaire, sameQuestionnaire, type Questionnaire } from "../lib/ai-learning-path-profile";
+import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog";
 import {
   OVERFLOW_ID, findContainer, layoutFromPlan, moveCourse, reconcileLayout, replaceInLayout, validateLayout, type PathLayout, type PathWarning,
 } from "../lib/ai-learning-path-layout";
@@ -30,13 +31,16 @@ type AiPathResult = {
   // Courses left out because the student took them or took an equivalent one (older saved results call this satisfiedGroups).
   skipped?: { title: string; takenTitles: string[] }[];
   satisfiedGroups?: { title: string; takenTitles: string[] }[];
-  // The questionnaire answers this path was made with.
-  questionnaire?: Questionnaire;
+  // The questions the student answered for this path (older saved results may carry a retired "questionnaire" field instead).
+  answers?: { skill: string; question: string; answer: string; level: string }[];
 };
+// Step one's reply: the skills, the questions worth asking and the signed token to send back.
+type StageOneReply = { skills: PathSkill[]; questions: SkillQuestion[]; token: string };
 type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: SwapStep[] };
 
 const storageKey = "course-compass-ai-learning-path";
-const questionnaireKey = "course-compass-ai-learning-path-questionnaire";
+// The retired generic questionnaire stored its answers here; they are removed on load.
+const retiredQuestionnaireKey = "course-compass-ai-learning-path-questionnaire";
 const levelStyles: Record<string, string> = { 入門: "bg-[var(--surface-2)]", 有基礎: "bg-[#e8f1e4] dark:bg-[#26361f]", 進階: "bg-[#e4ecf6] dark:bg-[#1f2d3f]" };
 const semesterChoices = [1, 2, 3, 4, 5, 6, 7, 8];
 const creditChoices = [3, 6, 9, 12, 15, 18];
@@ -48,6 +52,40 @@ const collisionDetection: CollisionDetection = (args) => {
   return hits.length ? hits : closestCorners(args);
 };
 const discardMessage = "你已手動調整過課程順序。繼續會捨棄手動調整，改用 AI 排序重新排課。要繼續嗎？";
+
+function QuestionDialog({ reply, answers, setAnswers, onSubmit }: {
+  reply: StageOneReply; answers: SkillAnswers; setAnswers: (next: SkillAnswers) => void; onSubmit: (answers: SkillAnswers) => void;
+}) {
+  const choose = (id: string, index: number | undefined) => {
+    const { [id]: removed, ...rest } = answers;
+    void removed;
+    setAnswers(index === undefined ? rest : { ...rest, [id]: index });
+  };
+  const answered = Object.keys(answers).length;
+  return <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl" data-testid="ai-questions">
+    <DialogHeader>
+      <DialogTitle>幾個問題，幫你抓準起點</DialogTitle>
+      <DialogDescription>修課紀錄還不足以判斷下面這些能力的程度。回答只會用來決定從哪一級的課開始，每題都可以略過。</DialogDescription>
+    </DialogHeader>
+    <div className="grid gap-4">
+      {reply.questions.map((question, number) => <fieldset key={question.id} className="grid gap-1.5" data-question={question.id}>
+        <legend className="text-sm font-bold">{number + 1}. {question.question}<span className="ml-2 text-xs font-normal text-[var(--subtle-text)]">{question.skill}</span></legend>
+        {question.options.map((option, index) => <label key={option.label} className="flex items-start gap-2 rounded-lg border border-[var(--border)] p-2 text-sm has-[:checked]:border-[var(--nccu)] has-[:checked]:bg-[var(--surface-2)]">
+          <input type="radio" className="mt-1" name={question.id} checked={answers[question.id] === index} onChange={() => choose(question.id, index)} />
+          {option.label}
+        </label>)}
+        <label className="flex items-center gap-2 px-2 text-sm text-[var(--subtle-text)]">
+          <input type="radio" name={question.id} checked={answers[question.id] === undefined} onChange={() => choose(question.id, undefined)} />
+          略過這題
+        </label>
+      </fieldset>)}
+    </div>
+    <DialogFooter className="gap-2">
+      <Button type="button" variant="outline" onClick={() => onSubmit({})}>全部略過，直接產生</Button>
+      <Button type="button" onClick={() => onSubmit(answers)}>{answered ? "送出 " + answered + " 題並產生" : "產生路徑"}</Button>
+    </DialogFooter>
+  </DialogContent>;
+}
 
 function readStoredResult(): StoredPath | null {
   try {
@@ -65,7 +103,6 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   openCourse: (courseId: string) => void;
 }) {
   const [goal, setGoal] = useState("");
-  const [questionnaire, setQuestionnaire] = useState<Questionnaire>({});
   const [semesters, setSemesters] = useState(4);
   const [creditCap, setCreditCap] = useState(DEFAULT_CREDIT_CAP);
   const [result, setResult] = useState<AiPathResult | null>(null);
@@ -74,12 +111,15 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const [swaps, setSwaps] = useState<SwapStep[]>([]);
   const [draft, setDraft] = useState<PathLayout | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<"" | "analyzing" | "planning">("");
+  // Step one is done and the AI has questions: the dialog shows them until the student answers or skips.
+  const [pending, setPending] = useState<StageOneReply | null>(null);
+  const [answers, setAnswers] = useState<SkillAnswers>({});
   const [error, setError] = useState("");
 
   useEffect(() => {
     queueMicrotask(() => {
-      try { setQuestionnaire(normalizeQuestionnaire(JSON.parse(localStorage.getItem(questionnaireKey) ?? "null"))); } catch { /* optional */ }
+      try { localStorage.removeItem(retiredQuestionnaireKey); } catch { /* storage is optional */ }
       const stored = readStoredResult();
       if (!stored) return;
       const start = parsePlanTerm(stored.startTerm);
@@ -113,13 +153,6 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout, swaps })); } catch { /* storage is optional */ }
   }, [result, semesters, creditCap, manualLayout, swaps]);
 
-  const answerQuestionnaire = (next: Questionnaire) => {
-    const clean = normalizeQuestionnaire(next);
-    setQuestionnaire(clean);
-    try { localStorage.setItem(questionnaireKey, JSON.stringify(clean)); } catch { /* storage is optional */ }
-  };
-  const questionnaireChanged = Boolean(result) && !sameQuestionnaire(questionnaire, result?.questionnaire);
-
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -142,25 +175,47 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     setCreditCap(value);
   };
 
-  const generate = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (loading || goal.trim().length < 2 || !confirmDiscard()) return;
-    setLoading(true);
+  const post = async <T,>(url: string, payload: Record<string, unknown>) => {
+    const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    const data = await response.json().catch(() => null) as (T & { error?: string }) | null;
+    if (!response.ok || !data || data.error) throw new Error(data?.error ?? "目前無法產生學習路徑，請稍後再試。");
+    return data;
+  };
+  const fail = (caught: unknown) => setError(caught instanceof Error ? caught.message : "目前無法產生學習路徑，請稍後再試。");
+
+  // Step two: the signed step-one reply plus the answers (possibly none) become the path.
+  const build = async (reply: StageOneReply, given: SkillAnswers) => {
+    setPending(null);
+    setLoading("planning");
     setError("");
     try {
-      const response = await fetch("/api/learning-path/ai", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ goal: goal.trim(), semesters, creditCap, school: "NCCU", questionnaire }),
+      const data = await post<AiPathResult>("/api/learning-path/ai", {
+        goal: goal.trim(), semesters, creditCap, school: "NCCU", skillsToken: reply.token, answers: given,
       });
-      const data = await response.json().catch(() => null) as (AiPathResult & { error?: string }) | null;
-      if (!response.ok || !data || data.error) throw new Error(data?.error ?? "目前無法產生學習路徑，請稍後再試。");
       discardManual();
       setResult(data);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "目前無法產生學習路徑，請稍後再試。");
+      fail(caught);
     } finally {
-      setLoading(false);
+      setLoading("");
+    }
+  };
+
+  // Step one: skills and, only when the transcript cannot settle a level, a few questions about this goal.
+  const generate = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (loading || goal.trim().length < 2 || !confirmDiscard()) return;
+    setLoading("analyzing");
+    setError("");
+    try {
+      const reply = await post<StageOneReply>("/api/learning-path/ai/skills", { goal: goal.trim(), school: "NCCU" });
+      if (!reply.questions.length) return await build(reply, {});
+      setAnswers({});
+      setPending(reply);
+      setLoading("");
+    } catch (caught) {
+      fail(caught);
+      setLoading("");
     }
   };
 
@@ -217,26 +272,6 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           placeholder="例如：我想做 app、想往資料分析發展、想學會做遊戲"
           className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-2.5 text-base font-normal" />
       </label>
-      <details className="rounded-lg border border-[var(--border)] bg-[var(--surface-2)] p-3 text-sm">
-        <summary className="cursor-pointer font-bold">小問卷（選填）{hasAnswers(questionnaire) && <span className="ml-2 font-normal text-[var(--subtle-text)]">已填 {Object.keys(questionnaire).length} 項</span>}</summary>
-        <p className="mt-2 text-[var(--subtle-text)]">可以跳過。已匯入的成績優先，問卷只補足沒有修課紀錄的部分；{signedIn ? "" : "沒登入時特別有用。"}答案會存在這台裝置，按「{result ? "重新產生" : "產生路徑"}」才會套用。</p>
-        <div className="mt-2 grid gap-3 sm:grid-cols-2">
-          {QUESTIONNAIRE.map((question) => <label key={question.id} className="grid gap-1 font-bold">
-            {question.label}
-            <select value={questionnaire[question.id] ?? ""} onChange={(event) => answerQuestionnaire({ ...questionnaire, [question.id]: event.target.value })}
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 font-normal">
-              <option value="">不回答</option>
-              {question.options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          </label>)}
-          <label className="grid gap-1 font-bold sm:col-span-2">補充（選填，80 字內）
-            <input value={questionnaire.note ?? ""} maxLength={80} onChange={(event) => setQuestionnaire((current) => ({ ...current, note: event.target.value }))}
-              onBlur={() => answerQuestionnaire(questionnaire)} placeholder="例如：高中學過 Python、想做手機遊戲"
-              className="rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 font-normal" />
-          </label>
-        </div>
-        {hasAnswers(questionnaire) && <button type="button" className="mt-2 font-bold underline" onClick={() => answerQuestionnaire({})}>清除答案</button>}
-      </details>
       <div className="roadmap-heading">
         <div className="roadmap-selectors">
           <label>幾學期內修完
@@ -250,17 +285,20 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
             </select>
           </label>
         </div>
-        <button type="submit" disabled={loading || goal.trim().length < 2}
+        <button type="submit" disabled={Boolean(loading) || goal.trim().length < 2}
           className="flex items-center gap-2 rounded-xl bg-[var(--nccu)] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
           {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-          {loading ? "規劃中…" : result ? "重新產生" : "產生路徑"}
+          {loading === "analyzing" ? "分析目標中…" : loading ? "規劃中…" : result ? "重新產生" : "產生路徑"}
         </button>
       </div>
       {!signedIn ? <p className="text-sm">未登入時不會排除已修過的課。<button type="button" className="font-bold underline" onClick={openTranscript}>登入並匯入成績</button>可以讓推薦更準。</p>
         : !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<a className="font-bold underline" href={profileHref("transcripts")}>到個人檔案匯入成績</a></p>}
     </form>
     {error && <p className="mt-3 font-bold text-[#d65f43]" role="alert">{error}</p>}
-    {loading && <p className="mt-3" role="status">正在拆解目標、檢索課程並排課，大約需要十幾秒。</p>}
+    {loading && <p className="mt-3" role="status">{loading === "analyzing" ? "正在拆解目標、判斷你的程度…" : "正在檢索課程並排課，大約需要十幾秒。"}</p>}
+    <Dialog open={Boolean(pending)} onOpenChange={(open) => { if (!open) setPending(null); }}>
+      {pending && <QuestionDialog reply={pending} answers={answers} setAnswers={setAnswers} onSubmit={(given) => build(pending, given)} />}
+    </Dialog>
     {result && plan && layout && <>
       <div className="mt-4 flex flex-wrap gap-2" aria-label="需要的能力">
         {result.skills.map((skill) => <div key={skill.name} className="grid gap-1" data-skill={skill.name}>
@@ -271,7 +309,6 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
           {skill.level && skill.levelBasis && <span className="px-2 text-xs text-[var(--subtle-text)]">{skill.levelBasis}</span>}
         </div>)}
       </div>
-      {questionnaireChanged && <p className="text-sm font-bold" role="status">問卷答案和這份路徑使用的不同，按「重新產生」才會套用。</p>}
       <p className="text-sm">目標「{result.goal}」・從 {result.candidateCount} 門候選課中挑出 {courses.length} 門
         {result.transcript.excludedCourses > 0 && "・已排除 " + result.transcript.excludedCourses + " 門修過的課"}。調整學期數或學分上限會直接重排，不會重新呼叫 AI。</p>
       {(result.skipped ?? result.satisfiedGroups ?? []).length > 0 && <p className="text-sm" data-skipped>

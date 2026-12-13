@@ -156,6 +156,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
 | `GET\|POST /api/maps`、`PATCH\|DELETE /api/maps/:id` | 個人推薦地圖 | D1 |
 | `POST /api/learning-path/ai` | AI 學習路徑：拆解目標、檢索候選課、挑課並排學期（登入時排除已修課） | OpenAI + `data/course-seed.json` + D1 成績單 |
+| `POST /api/learning-path/ai/skills` | AI 學習路徑第一步：拆解目標、判斷程度，並針對不確定的能力產生問卷（回傳簽章 token） | OpenAI + D1 成績單 |
 | `POST /api/ocr/transcript` | 成績單方向判斷與課程欄位 OCR（需登入） | OpenAI + 政大課程目錄 |
 | `POST /api/ocr/transcript/course-titles` | 以政大課程目錄校正 OCR 課名（需登入） | 政大課程目錄 |
 | `GET\|POST /api/transcripts` | 列出及保存使用者確認後的成績單課程（需登入） | D1 |
@@ -428,7 +429,7 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 | C. 挑課 | LLM 只能從候選 id 中挑 6–12 門，回傳 skill、繁中 reason 與 order_reason、depends_on、alternatives、priority。伺服器端丟掉不在候選清單的 id，以及指向未被選中課程的 depends_on | `courseSelectionSchema`、`validateCourseSelection` |
 | D. 排學期 | 純函式：depends_on 加上課綱官方先修（課名比對）決定先後；依 offeredTerms 推測通常上／下學期開；從下一個學期開始依學分上限排進 N 學期。排不下時保留高優先度課（先修課會繼承需要它的課的優先度），其餘列入「延伸選修・超出學期數」並寫明原因 | `scheduleLearningPath` |
 
-- API：`POST /api/learning-path/ai`，body 為 `{ goal, questionnaire?, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
+- API：`POST /api/learning-path/ai`，body 為 `{ goal, skillsToken?, answers?, semesters?: 1–8（預設 4）, creditCap?: 2–25（預設 9）, startTerm?: "115-2", school?: "NCCU" }`。回傳 `skills`、`courses`（已帶先修與開課學期推測）以及預設的 `plan`。
 - 前端：`components/ai-learning-path.tsx`。結果存在 localStorage（`course-compass-ai-learning-path`）。改學期數或學分上限時只在瀏覽器重跑 `scheduleLearningPath`，不會再呼叫 LLM。
 - 已修課程：從登入者目前分析來源的成績單（`readTranscriptLibrary`）取得，用 `getCourseTranscriptStatuses` 對應課號與課名。及格、抵免，以及研究所課程有成績的課會排除，大學部不及格的課仍可推薦。不同系開的同名平行課程也一併排除。未登入或沒有匯入成績時不排除任何課。
 - 開課學期推測：課程目錄與下學期開課快照只涵蓋部分下學期開課，只在上學期有紀錄不代表下學期不開，因此只有上學期紀錄、或上下學期都有紀錄的課都視為「開課學期不限」；只有下學期紀錄（或下學期紀錄至少是上學期的 4 倍）才視為「通常下學期開」；沒有紀錄則標為待確認並視為都可。
@@ -439,10 +440,10 @@ node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1
 - 可替換課程：功能相近的課分成一組，只有一門進入路徑，其餘放在它的 `alternatives`（每項含 `course_id` 與一句 `note`）。分組先由程式預先做（見「預先分組」），LLM 只補判斷模糊的部分。伺服器端驗證：主要課必須在候選清單內，alternatives 可以是同組的相近課，不能同時在路徑和替換清單、也不能出現在兩個組。
 - 預先分組（`lib/ai-learning-path-groups.ts`，不呼叫 LLM）：先正規化課名（去掉（一）（二）、概論、導論、入門、實習、基礎等字樣，全半形統一），只有課名相同或一個包含另一個（多出 3 字以內）的課才會互相比較，不同級數（（一）和（二））、實習和講授、初級和中級、大學部和研究所一律不比。比較時看課程目標的 TF-IDF 相似度（中文雙字詞＋英文詞）和課程主題標籤的重疊度：目標相似度夠高，或「課名相同且主題標籤重疊 ≥ 0.5」就歸為一組（取排名最前的當代表，其餘放進它的 alternatives）；課名相近但證據不足的標成「可能可替換」，連同課程目標一起交給 LLM 判斷。專題、研討、研究方法這類通用課名只在課程目標幾乎相同時才合併。實測發現真正可替換的入門課（程式設計、計算機程式設計、程式設計概論…）目標文字常是不同語言或不同程式語言，字面相似度只有 0.00–0.15，所以主題標籤是必要的輔助訊號。只有進入 LLM 的「分組代表」與「可能可替換」的課才附課程目標，其他候選只送 id、課名、學分、主題與截短的簡介，輸入 token 從約 17.5–19k 降到約 9k。
 - 已修課程與禁選名單：伺服器在 LLM 之前先建立禁選名單——學生修過的課，加上和修過的課「高信心等價」（上述分組判定為同組、且是直接配對）的候選，整個從候選集移除，LLM 不可能選到（`buildBanList`）。已修課程另外放在給 LLM 的「已修課程背景」區段（課名＋簡短目標，其餘只列課名），唯讀、不可選，用來讓它跳過已會的基礎。LLM 回答後伺服器再丟掉任何禁選或已修的 id（`dropBannedCourses`）。回應的 `skipped` 列出略過的課與對應的已修課，前端以一行說明顯示。
-- 程度判斷：步驟 A 會收到「學生背景」（已修課程與成績，以及選填問卷），每項能力多輸出 `current_level`（入門／有基礎／進階）與一句 `level_basis`。已修課程優先，問卷補足沒有紀錄的部分，沒有任何資料就是入門。關鍵字會對應目前程度的下一步；對「有基礎」或「進階」的能力，只被這些能力命中的入門／概論／基礎類候選課（`skipFoundationCandidates`，候選不足 8 門時不過濾）會被濾掉，步驟 C 也會被告知各能力的程度。前端在能力標籤旁顯示「目前：有基礎」與判斷依據。
-- 小問卷（選填、可收合）：4 題單選（相關領域經驗、數學／統計基礎、課程風格偏理論或實作、每學期課業負擔）加一行補充（80 字內），定義在 `lib/ai-learning-path-profile.ts`，前後端共用。答案隨請求的 `questionnaire` 送出，存在 localStorage（`course-compass-ai-learning-path-questionnaire`）。經驗與數學題給步驟 A 判斷程度，風格與負擔給步驟 C 當偏好。更改答案不會自動呼叫 AI，要按「重新產生」才套用，頁面會提示答案與目前路徑不同；有手動調整時重新產生照樣先確認。
+- 程度判斷：步驟 A 會收到「學生背景」（已修課程與成績），每項能力多輸出 `current_level`（入門／有基礎／進階）、一句 `level_basis` 與 `level_confident`（修課紀錄是否足以明確判斷）。沒有任何資料就是入門且一律「不確定」。關鍵字會對應目前程度的下一步；對「有基礎」或「進階」的能力，只被這些能力命中的入門／概論／基礎類候選課（`skipFoundationCandidates`，候選不足 8 門時不過濾）會被濾掉，步驟 C 也會被告知各能力的程度。前端在能力標籤旁顯示「目前：有基礎」與判斷依據。
+- 針對目標的小問卷（取代舊的通用問卷）：流程分兩步，總共仍只有兩次 LLM 呼叫。第一步 `POST /api/learning-path/ai/skills` 跑步驟 A，除了能力與程度，還讓模型針對 `level_confident=false` 的能力出 2–5 題貼近目標的單選題（json_schema：`questions[]` 的 `skill`、`question`、`options[{label, level}]`），每個選項對應一個程度。伺服器用 `validateStageOne` 驗證：題目只留給「不確定」的能力、每能力最多一題、2–4 個有效選項、最多 5 題；沒有成績單時所有能力都算不確定。回傳 `skills`、`questions` 與一個簽章 token（`lib/ai-learning-path-token.ts`，HMAC-SHA256，金鑰由 `OPENAI_API_KEY` 衍生，30 分鐘有效，綁定目標與使用者，內含已驗證的步驟 A 結果與用量）。沒有任何題目時前端直接進第二步，不跳視窗；有題目時跳出 shadcn Dialog，每題可選答案或「略過這題」，也可以「全部略過」。第二步 `POST /api/learning-path/ai` 帶 `skillsToken` 與 `answers`（`{題目 id: 選項序號}`）：伺服器驗證 token（偽造、過期、換目標或換使用者回 400 `STAGE_ONE_INVALID`），不重跑步驟 A，用 `applyAnswers` 把答案決定性地套到程度上——修課紀錄已能明確判斷（`confident`）的能力不會被答案改動（修課紀錄優先），其餘能力的程度與依據改為「你的回答：「…」」，再接檢索、步驟 C 與排課。不帶 token 直接呼叫主 API 時，步驟 A 會在內部執行、不問問題。舊版通用問卷（經驗、數學、風格、負擔、補充）已移除；舊的 localStorage 問卷答案（`course-compass-ai-learning-path-questionnaire`）會在載入時清掉，舊的已存路徑結果照常可用。
 - 手動調整：用卡片左邊的把手拖曳（@dnd-kit，支援滑鼠、觸控、鍵盤：空白鍵拿起、方向鍵移動、空白鍵放下），可以調整學期內順序、換學期、移進移出延伸選修。調整後會即時檢查並顯示不阻擋的提醒：先修課排在同一學期或之後、學期學分超過上限、課排在通常不開的學期。手動調整與改選的課存在 localStorage；改學期數、學分上限或重新產生時會先詢問，因為會捨棄手動調整；「重設為 AI 排序」可以還原。排序與提醒的純函式在 `lib/ai-learning-path-layout.ts`，替換邏輯在 `lib/ai-learning-path-alternatives.ts`。
-- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、問卷與程度）。
+- 測試：`tests/ai-learning-path.test.mjs`、`tests/ai-learning-path-layout.test.mjs`、`tests/ai-learning-path-alternatives.test.mjs`、`tests/ai-learning-path-groups.test.mjs`、`tests/ai-learning-path-profile.test.mjs`、`tests/ai-learning-path-questions.test.mjs`（驗證、檢索、排課、拖曳移動與提醒、分組與替換、禁選名單、程度、針對目標的問題驗證與套用、token 簽章）。
 - 已知限制：課程目錄以 115-1 有開的課為主，只在下學期開的課大多不在目錄中，所以下學期能排的課較少。結果目前不會存進 `recommendation_maps`。
 
 ## 個人檔案與帳號選單

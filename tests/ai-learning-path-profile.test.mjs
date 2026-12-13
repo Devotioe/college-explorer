@@ -1,40 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { validateSkillPlan } from "../lib/ai-learning-path.ts";
-import {
-  QUESTIONNAIRE, describeBackground, describeQuestionnaire, formatTakenBackground, hasAnswers, isFoundationTitle, normalizeQuestionnaire,
-  sameQuestionnaire, skipFoundationCandidates,
-} from "../lib/ai-learning-path-profile.ts";
+import { describeBackground, formatTakenBackground, isFoundationTitle, skipFoundationCandidates } from "../lib/ai-learning-path-profile.ts";
 
-test("questionnaire keeps only known options and a short note", () => {
-  const result = normalizeQuestionnaire({ experience: "basic", math: "godlike", style: 3, workload: "heavy", note: "  想做\n遊戲  ", extra: "x" });
-  assert.deepEqual(result, { experience: "basic", workload: "heavy", note: "想做 遊戲" });
-  assert.equal(normalizeQuestionnaire({ note: "字".repeat(200) }).note.length, 80);
-  assert.deepEqual(normalizeQuestionnaire(null), {});
-  assert.deepEqual(normalizeQuestionnaire("x"), {});
-  assert.equal(hasAnswers({}), false);
-  assert.equal(hasAnswers({ math: "ok" }), true);
-  assert.equal(QUESTIONNAIRE.length, 4);
-});
-
-test("answers compare equal regardless of junk, and differ when an answer changes", () => {
-  assert.equal(sameQuestionnaire({ math: "ok" }, { math: "ok", style: "nope" }), true);
-  assert.equal(sameQuestionnaire({ math: "ok" }, { math: "strong" }), false);
-  assert.equal(sameQuestionnaire(undefined, {}), true);
-  assert.equal(sameQuestionnaire({ note: "a" }, {}), false);
-});
-
-test("questionnaire and taken courses become a background text; transcript is listed first", () => {
-  assert.deepEqual(describeQuestionnaire({}), []);
-  const lines = describeQuestionnaire({ experience: "none", style: "practice", note: "想做遊戲" });
-  assert.equal(lines.length, 3);
-  assert.match(lines[0], /完全沒接觸過/);
-  assert.match(lines[2], /補充：想做遊戲/);
-  assert.equal(describeBackground("", {}), "");
-  const both = describeBackground("程式設計（85）", { experience: "basic" });
-  assert.ok(both.indexOf("已修課程") < both.indexOf("問卷"));
-  assert.match(describeBackground("", { math: "ok" }), /問卷/);
-  assert.doesNotMatch(describeBackground("", { math: "ok" }), /已修課程/);
+test("the background text is the taken courses only, empty without them", () => {
+  assert.equal(describeBackground(""), "");
+  assert.equal(describeBackground("程式設計（85）"), "學生背景：\n已修課程（成績）：程式設計（85）");
 });
 
 test("taken background lists each course once, with short grades, up to the limit", () => {

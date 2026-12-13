@@ -6,7 +6,12 @@ export type PathTermKind = "fall" | "spring" | "either" | "unknown";
 export const SKILL_LEVELS = ["入門", "有基礎", "進階"] as const;
 export type SkillLevel = (typeof SKILL_LEVELS)[number];
 // level: where the student stands in this skill now; levelBasis: the one-line evidence for it.
-export type PathSkill = { name: string; keywords: string[]; priority: number; level?: SkillLevel; levelBasis?: string };
+// confident: the level is backed by clear transcript evidence, so a questionnaire answer cannot change it.
+export type PathSkill = { name: string; keywords: string[]; priority: number; level?: SkillLevel; levelBasis?: string; confident?: boolean };
+// A goal-specific question the model asks about one skill; every option maps to a level.
+export type SkillOption = { label: string; level: SkillLevel };
+export type SkillQuestion = { id: string; skill: string; question: string; options: SkillOption[] };
+export type SkillAnswers = Record<string, number>;
 export type PathAlternativeChoice = { courseId: string; note: string };
 export type PathSelection = {
   courseId: string; skill: string; reason: string; orderReason: string; dependsOn: string[]; priority: number;
@@ -48,6 +53,12 @@ export const skillPlanSchema = schemaObject({
     priority: { type: "integer", enum: [1, 2, 3] },
     current_level: { type: "string", enum: [...SKILL_LEVELS] },
     level_basis: { type: "string" },
+    level_confident: { type: "boolean" },
+  }) },
+  questions: { type: "array", items: schemaObject({
+    skill: { type: "string" },
+    question: { type: "string" },
+    options: { type: "array", items: schemaObject({ label: { type: "string" }, level: { type: "string", enum: [...SKILL_LEVELS] } }) },
   }) },
 });
 
@@ -67,9 +78,11 @@ export const skillPlanInstructions = [
   "你是大學選課顧問。把學生的學習目標拆成 2 到 6 項需要具備的能力。",
   "每項能力提供 3 到 8 個用來搜尋課程的關鍵字，同時包含繁體中文和英文，例如課名常見用詞（程式設計、資料結構、資料庫、人機互動）與英文術語。",
   "能力 name 一律只用繁體中文，不要附英文或括號註解（英文術語只放在 keywords）。關鍵字要是課程名稱或課綱可能出現的詞，不要寫完整句子。priority 1 代表核心必備，2 代表重要，3 代表加分延伸。",
-  "輸入可能附上「學生背景」：已修課程（課名與成績）和學生自己填的問卷。請據此為每項能力判斷學生目前的程度 current_level：入門（幾乎沒接觸過）、有基礎（修過或做過入門到中階內容）、進階（已有深入或實作經驗）。已修課程是客觀證據，和問卷衝突時以已修課程為準；問卷用來補足沒有修課紀錄的部分。成績偏低（例如 70 分以下）的相關課只能算勉強有基礎。沒有任何背景資料時一律填「入門」。",
-  "level_basis 用繁體中文一句話寫判斷依據，盡量點出具體的已修課名或問卷答案，例如「修過程式設計與計算機程式設計（一），成績 85 以上」或「問卷填寫沒接觸過」；沒有資料時寫「沒有已修課程或問卷資料，先從入門開始」。",
-  "關鍵字要對應學生目前程度的下一步：有基礎或進階的能力，關鍵字不要放入門、概論、基礎類的課名，改放中階以上的課名（例如已會程式設計就找資料結構、物件導向、軟體工程）。",
+  "輸入可能附上「學生背景」：已修課程（課名與成績）。請據此為每項能力判斷學生目前的程度 current_level：入門（幾乎沒接觸過）、有基礎（修過或做過入門到中階內容）、進階（已有深入或實作經驗）。成績偏低（例如 70 分以下）的相關課只能算勉強有基礎。沒有任何背景資料時一律填「入門」。",
+  "level_basis 用繁體中文一句話寫判斷依據，盡量點出具體的已修課名與成績，例如「修過程式設計與計算機程式設計（一），成績 85 以上」；沒有資料時寫「沒有已修課程資料，先從入門開始」。",
+  "level_confident：只有已修課程明確足以判斷這項能力的程度時才填 true（例如有直接相關的課和成績，或明確沒有任何相關課但這項能力顯然需要從頭學）。只能靠猜的就填 false。沒有已修課程資料時，每項能力都填 false。",
+  "questions：針對 level_confident 為 false 的能力，各問最多一題，幫你判斷學生真正的程度；全部能力都有把握時 questions 留空陣列。最多 5 題，挑最影響選課的能力優先。每題 skill 必須與能力 name 完全相同；question 用繁體中文一句話，要貼近學生的目標與能力（例如目標是做 app，就問做過什麼樣的 app，不要問泛泛的「你程度如何」）；options 給 3 到 4 個互斥的單選答案，label 用繁體中文、具體描述做過或會的事（20 字內），level 對應該答案代表的程度，並涵蓋由淺到深，第一個選項應是「完全沒接觸過」這一類。",
+  "關鍵字要對應學生目前程度的下一步：有基礎或進階的能力，關鍵字不要放入門、概論、基礎類的課名，改放中階以上的課名（例如已會程式設計就找資料結構、物件導向、軟體工程）。程度不確定的能力，關鍵字從入門到中階都放一些。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
 
@@ -80,7 +93,6 @@ export const courseSelectionInstructions = [
   "alternatives 每一項填候選課程的 course_id，以及 note：用繁體中文一句話說明這門課和主要課的差異或為什麼可以替換。alternatives 只能放候選課程的 id，不可放已經在 courses 裡的課，同一門課也不能出現在兩門課的 alternatives。沒有可替換的課就留空陣列。",
   "候選課程中的 same_slot_alternatives 是系統已確認和這門課可以替換的課名，不需要你處理，也不要把這些課選進 courses。possible_substitutes 是名稱相近、但系統不確定是否可替換的其他候選課或已修過的課（id 與課名）：請對照雙方的課程目標（objectives）判斷，若內容相近可以替換，就只把最適合的一門放進 courses，其他放進它的 alternatives；若內容其實不同（例如不同程度或不同主題）就都可以選。",
   "輸入中的「已修課程背景」只供你了解學生的程度，唯讀，不可放進 courses 或 alternatives（候選清單已經排除學生修過、以及和修過的課重複的課）。請依背景跳過學生已經會的基礎，從合適的程度開始：能力清單裡 level 為「有基礎」的能力，不要選入門、概論類的課；「進階」的能力選進階或專題實作類的課；「入門」的能力則從基礎課開始。",
-  "輸入中的「學生偏好」若有寫，請參考：偏理論就多選觀念與方法類課程，偏實作就多選專題、應用類課程；想輕鬆就選 6 到 8 門，可以很硬就選 10 到 12 門。這些只是偏好，不可違反其他規則。",
   "skill 填該課主要對應的能力名稱，必須與能力清單中的名稱完全相同（繁體中文）。reason 用繁體中文一到兩句說明這門課對目標的幫助。",
   "courses 陣列請依建議修讀的先後順序排列（基礎在前、進階與整合在後）。",
   "order_reason 用繁體中文一句話說明這門課在整條路徑的先後順序中為什麼放在這個位置，著重先後與依賴關係，例如「需先具備程式設計基礎」「為後續資料庫與專案實作打底」「整合前面所學做出完整作品」。不要寫具體的學期或學年，因為實際學期由系統另外排定；也不要重複 reason 的內容。",
@@ -114,10 +126,67 @@ export function validateSkillPlan(value: unknown): PathSkill[] {
     if (!keywords.length) keywords.push(name);
     names.add(name);
     const level = SKILL_LEVELS.find((candidate) => candidate === item.current_level);
-    skills.push({ name, keywords, priority: clampPriority(item.priority), ...(level ? { level, levelBasis: clean(item.level_basis, 120) } : {}) });
+    skills.push({
+      name, keywords, priority: clampPriority(item.priority),
+      ...(level ? { level, levelBasis: clean(item.level_basis, 120), confident: item.level_confident === true } : {}),
+    });
     if (skills.length === MAX_SKILLS) break;
   }
   return skills.sort((left, right) => left.priority - right.priority);
+}
+
+export const MAX_QUESTIONS = 5;
+
+// clean() folds full-width punctuation to ASCII (NFKC); question text is Chinese prose, so put it back.
+const chineseText = (text: string) => text.replace(/(?<!\d),|,(?!\d)/gu, "，").replace(/\?/gu, "？").replace(/\(/gu, "（").replace(/\)/gu, "）");
+
+// Stage one's full answer: the skills plus the questions worth asking. Without any transcript there
+// is no evidence, so no skill counts as confident. Questions only survive for skills that are not
+// confident, once per skill, with 2 to 4 valid options.
+export function validateStageOne(value: unknown, hasEvidence: boolean): { skills: PathSkill[]; questions: SkillQuestion[] } {
+  const skills = validateSkillPlan(value).map((skill) => ({ ...skill, confident: hasEvidence && skill.confident === true }));
+  const byName = new Map(skills.map((skill) => [skill.name, skill]));
+  const asked = new Set<string>();
+  const questions: SkillQuestion[] = [];
+  for (const item of records(value, "questions")) {
+    const skill = clean(item.skill, 40);
+    const question = chineseText(clean(item.question, 120));
+    if (!question || asked.has(skill) || !byName.has(skill) || byName.get(skill)!.confident) continue;
+    const options: SkillOption[] = [];
+    for (const option of records(item, "options")) {
+      const label = chineseText(clean(option.label, 60));
+      const level = SKILL_LEVELS.find((candidate) => candidate === option.level);
+      if (label && level && !options.some((existing) => existing.label === label)) options.push({ label, level });
+    }
+    if (options.length < 2) continue;
+    asked.add(skill);
+    questions.push({ id: "q" + (questions.length + 1), skill, question, options: options.slice(0, 4) });
+    if (questions.length === MAX_QUESTIONS) break;
+  }
+  return { skills, questions };
+}
+
+// Turns the student's answers into skill levels. Answers are {questionId: optionIndex}; unknown ids,
+// bad indexes and skipped questions are ignored, and a skill with clear transcript evidence keeps its
+// level (the transcript wins).
+export function applyAnswers(skills: readonly PathSkill[], questions: readonly SkillQuestion[], answers: unknown) {
+  const source = answers && typeof answers === "object" ? answers as Record<string, unknown> : {};
+  const applied: { skill: string; question: string; answer: string; level: SkillLevel }[] = [];
+  const overrides = new Map<string, SkillOption>();
+  for (const question of questions) {
+    const index = source[question.id];
+    const option = typeof index === "number" && Number.isInteger(index) ? question.options[index] : undefined;
+    if (!option || skills.find(({ name }) => name === question.skill)?.confident) continue;
+    overrides.set(question.skill, option);
+    applied.push({ skill: question.skill, question: question.question, answer: option.label, level: option.level });
+  }
+  return {
+    skills: skills.map((skill) => {
+      const option = overrides.get(skill.name);
+      return option ? { ...skill, level: option.level, levelBasis: "你的回答：「" + option.label + "」" } : skill;
+    }),
+    applied,
+  };
 }
 
 // candidateIds are the courses the model may put in the path; alternativeIds (default: the same set)

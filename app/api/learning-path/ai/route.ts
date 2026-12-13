@@ -1,136 +1,31 @@
-import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
-import seed from "../../../../data/course-seed.json";
 import {
   DEFAULT_CREDIT_CAP, MAX_ALTERNATIVES, collectCandidates, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
-  nextNccuTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath, skillPlanInstructions, skillPlanSchema,
-  isCompletedGrade, titleKey, validateCourseSelection, validateSkillPlan, type PathAlternative, type PathCourse,
+  nextNccuTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath,
+  applyAnswers, titleKey, validateCourseSelection, type PathAlternative, type PathCourse, type PathSkill,
 } from "../../../../lib/ai-learning-path";
 import {
   buildBanList, buildTextStats, clusterSimilarCourses, courseGoalText, dropBannedCourses, mergePresetAlternatives, planCandidateSlots, type GroupCourse, type TextStats,
 } from "../../../../lib/ai-learning-path-groups";
+import { skipFoundationCandidates } from "../../../../lib/ai-learning-path-profile";
+import { verifyToken } from "../../../../lib/ai-learning-path-token";
+import { recommendCourses } from "../../../../lib/course-recommendations";
 import {
-  describeBackground, describeQuestionnaire, formatTakenBackground, normalizeQuestionnaire, skipFoundationCandidates, type TakenRow,
-} from "../../../../lib/ai-learning-path-profile";
-import { readStructuredOutput, stageSettings, type Stage } from "../../../../lib/ai-learning-path-models";
-import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
-import { indexRecommendationCourses, recommendCourses } from "../../../../lib/course-recommendations";
-import { getCurrentPasswordUser } from "../../../../lib/password-auth";
-import { readTranscriptLibrary } from "../../../../lib/transcript-library";
-
-type SeedCourse = (typeof seed.records)[number]["course"];
-type CatalogCourse = SeedCourse & { title: string; teacher: string };
+  getCatalog, intInRange, parseGoalRequest, readTakenCourses, requestStructured, runStageOne, signingSecret, summarizeUsage, upstreamResponse,
+  type CatalogCourse, type StageOnePayload, type TokenUsage,
+} from "./shared";
 
 let goalStats: TextStats | undefined;
-let catalog: { courses: Map<string, CatalogCourse>; index: ReturnType<typeof indexRecommendationCourses<CatalogCourse>> } | undefined;
-
-function buildCatalog() {
-  const courses = new Map<string, CatalogCourse>();
-  for (const { course, offerings } of seed.records) {
-    if (course.school !== "NCCU") continue;
-    courses.set(course.id, {
-      ...course, title: course.titleZh,
-      teacher: [...new Set(offerings.map(({ teacher }: { teacher?: string | null }) => teacher).filter(Boolean))].join("・"),
-    });
-  }
-  return { courses, index: indexRecommendationCourses([...courses.values()]) };
-}
-
-class UpstreamError extends Error {
-  constructor(message: string, readonly code: string, readonly status?: number) { super(message); }
-}
-
-type TokenUsage = {
-  stage: Stage; model: string; input: number; output: number; reasoningTokens?: number; ms: number; status?: string;
-};
-
-async function requestStructured(stage: Stage, instructions: string, input: string, name: string, schema: Record<string, unknown>, signal: AbortSignal, usage: TokenUsage[]) {
-  const settings = stageSettings(env, stage);
-  const started = Date.now();
-  const response = await fetch("https://api.openai.com/v1/responses", {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + env.OPENAI_API_KEY },
-    signal,
-    body: JSON.stringify({
-      model: settings.model,
-      store: false,
-      instructions,
-      input: [{ role: "user", content: [{ type: "input_text", text: input }] }],
-      text: { format: { type: "json_schema", name, strict: true, schema } },
-      ...(settings.reasoning ? { reasoning: { effort: settings.reasoning } } : {}),
-      ...(settings.maxOutputTokens ? { max_output_tokens: settings.maxOutputTokens } : {}),
-    }),
-  }).catch(() => null);
-  if (!response?.ok) {
-    if (response?.status === 429) {
-      const upstream = await response.json().catch(() => null) as { error?: { code?: string } } | null;
-      if (upstream?.error?.code === "credit_balance_exhausted" || upstream?.error?.code === "insufficient_quota") {
-        throw new UpstreamError("OpenAI API 額度已用完，請補充額度後再試。", "AI_QUOTA_EXHAUSTED");
-      }
-    }
-    const detail = response ? await response.text().catch(() => "") : "network error";
-    console.error("AI learning path request failed", stage, settings.model, response?.status, detail.slice(0, 300));
-    throw new UpstreamError("AI 服務暫時無法使用，請稍後再試。", "AI_UNAVAILABLE", response?.status);
-  }
-  const payload = await response.json().catch(() => null) as {
-    status?: string; model?: string;
-    usage?: { input_tokens?: number; output_tokens?: number; output_tokens_details?: { reasoning_tokens?: number } };
-  } | null;
-  if (payload?.usage) {
-    const reasoningTokens = payload.usage.output_tokens_details?.reasoning_tokens;
-    usage.push({
-      stage, model: payload.model ?? settings.model, input: payload.usage.input_tokens ?? 0, output: payload.usage.output_tokens ?? 0,
-      ...(typeof reasoningTokens === "number" ? { reasoningTokens } : {}), ms: Date.now() - started, ...(payload.status ? { status: payload.status } : {}),
-    });
-  }
-  const { outcome, text, reason } = readStructuredOutput(payload);
-  if (outcome === "incomplete") {
-    console.error("AI learning path output incomplete", stage, settings.model, reason);
-    throw new UpstreamError("AI 的回覆在完成前被截斷，請再試一次；若持續發生，可以把推理強度調低。", "AI_OUTPUT_INCOMPLETE");
-  }
-  try {
-    return text ? JSON.parse(text) as unknown : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readTakenCourses(courses: Map<string, CatalogCourse>) {
-  const user = await getCurrentPasswordUser().catch(() => null);
-  if (!user || !env.DB) return { signedIn: Boolean(user), ids: new Set<string>(), titles: new Set<string>(), rows: 0, completed: [] as TakenRow[] };
-  const library = await readTranscriptLibrary(user.id).catch(() => null);
-  const rows = library?.activeTranscript?.rows ?? [];
-  const statuses = getCourseTranscriptStatuses([...courses.values()], rows);
-  // A failed undergraduate course ("recorded") can still be recommended again.
-  const ids = new Set([...statuses].filter(([id, status]) => status === "passed" || (status === "recorded" && courses.get(id)?.level !== "大學部")).map(([id]) => id));
-  // Parallel sections with the same title count as taken as well.
-  const done = rows.filter(({ gradeRaw }) => isCompletedGrade(gradeRaw));
-  const titles = new Set(done.map(({ courseName }) => titleKey(courseName)));
-  return { signedIn: true, ids, titles, rows: rows.length, completed: done.map(({ courseName, gradeRaw }) => ({ name: courseName, grade: gradeRaw })) };
-}
-
-function intInRange(value: unknown, fallback: number, min: number, max: number) {
-  const number = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
-  return Number.isInteger(number) ? Math.min(max, Math.max(min, number)) : fallback;
-}
 
 export async function POST(request: Request) {
-  const value = await request.json().catch(() => null);
-  const body = value && typeof value === "object" ? value as Record<string, unknown> : {};
-  const goal = typeof body.goal === "string" ? body.goal.normalize("NFKC").trim() : "";
-  if (goal.length < 2 || goal.length > 300) return NextResponse.json({ error: "請用 2 到 300 字描述你想學會什麼。" }, { status: 400 });
-  if (body.school && body.school !== "NCCU") {
-    return NextResponse.json({ error: "AI 學習路徑目前只支援政大課程。", code: "SCHOOL_NOT_SUPPORTED" }, { status: 400 });
-  }
-  if (!env.OPENAI_API_KEY) {
-    return NextResponse.json({ error: "AI 學習路徑尚未設定 OPENAI_API_KEY，請在 .dev.vars 或 Worker secret 加上金鑰。", code: "AI_NOT_CONFIGURED" }, { status: 503 });
-  }
-  const questionnaire = normalizeQuestionnaire(body.questionnaire);
+  const parsed = await parseGoalRequest(request);
+  if (!parsed.ok) return parsed.response;
+  const { body, goal } = parsed;
   const semesters = intInRange(body.semesters, 4, 1, 8);
   const creditCap = intInRange(body.creditCap, DEFAULT_CREDIT_CAP, 2, 25);
   const start = typeof body.startTerm === "string" && parsePlanTerm(body.startTerm) || nextNccuTerm(new Date());
 
-  const { courses, index } = catalog ??= buildCatalog();
+  const { courses, index } = getCatalog();
   const taken = await readTakenCourses(courses);
   const isTaken = (course: CatalogCourse) => taken.ids.has(course.id) || taken.titles.has(titleKey(course.title));
   const available = index.filter(({ course }) => !isTaken(course));
@@ -139,9 +34,20 @@ export async function POST(request: Request) {
   const usage: TokenUsage[] = [];
 
   try {
-    // Step A: goal + what the student already knows -> skills (with current level) and search keywords.
-    const background = describeBackground(formatTakenBackground(taken.completed), questionnaire);
-    const skills = validateSkillPlan(await requestStructured("skills", skillPlanInstructions, "學習目標：" + goal + (background ? "\n" + background : ""), "learning_path_skills", skillPlanSchema, signal, usage));
+    // Step A: the skills with their levels come from step one. The client sends back the signed token
+    // it got there plus the answers; without a token (a direct API call) step one runs here, unanswered.
+    let skills: PathSkill[];
+    let applied: ReturnType<typeof applyAnswers>["applied"] = [];
+    if (body.skillsToken === undefined) {
+      skills = (await runStageOne(goal, taken, signal, usage)).skills;
+    } else {
+      const stageOne = await verifyToken<StageOnePayload>(body.skillsToken, signingSecret());
+      if (!stageOne || stageOne.goal !== goal || stageOne.user !== taken.userId) {
+        return NextResponse.json({ error: "上一步的分析已過期或和目前的目標不符，請重新產生。", code: "STAGE_ONE_INVALID" }, { status: 400 });
+      }
+      usage.push(...stageOne.usage);
+      ({ skills, applied } = applyAnswers(stageOne.skills, stageOne.questions, body.answers));
+    }
     if (!skills.length) return NextResponse.json({ error: "AI 無法從這個目標拆出能力，請換個說法再試。" }, { status: 422 });
 
     // Step B: deterministic retrieval with the existing course index. Foundation courses are skipped
@@ -177,7 +83,6 @@ export async function POST(request: Request) {
     const otherTaken = [...new Set(takenIndex.filter(({ course }) => !relatedIds.includes(course.id)).map(({ course }) => course.titleZh))].slice(0, 60);
     const takenText = takenIndex.length
       ? "已修課程背景（唯讀，不可選）：\n" + backgroundLines.join("\n") + (otherTaken.length ? "\n其他已修：" + otherTaken.join("、") : "") : "";
-    const preferenceLines = describeQuestionnaire(questionnaire).filter((text) => /風格|負擔|補充/u.test(text));
 
     const matchedSkills = new Map(candidates.map(({ course, skills: matched }) => [course.id, matched]));
     // Goals are only sent where they are needed to decide: slots with look-alikes.
@@ -200,7 +105,6 @@ export async function POST(request: Request) {
       "學習目標：" + goal,
       "希望在 " + semesters + " 個學期內完成，每學期約 " + creditCap + " 學分用於這條路徑。",
       "能力清單（level 是學生目前的程度）：" + JSON.stringify(skills.map(({ name, priority, level, levelBasis }) => ({ name, priority, level, basis: levelBasis }))),
-      ...(preferenceLines.length ? ["學生偏好：" + preferenceLines.join("；")] : []),
       ...(takenText ? [takenText] : []),
       "候選課程（每行一門 JSON）：",
       candidateText,
@@ -251,17 +155,13 @@ export async function POST(request: Request) {
         banned: skipped.length, foundationSkipped: retrieved.length - leveled.length,
       },
       skipped: skipped.map(({ title, takenTitles, kind }) => ({ title, takenTitles, kind })),
-      questionnaire,
-      usage: {
-        calls: usage,
-        inputTokens: usage.reduce((sum, item) => sum + item.input, 0),
-        outputTokens: usage.reduce((sum, item) => sum + item.output, 0),
-      },
+      answers: applied,
+      usage: summarizeUsage(usage),
       transcript: { signedIn: taken.signedIn, rows: taken.rows, excludedCourses: index.length - available.length },
     });
   } catch (error) {
-    if (error instanceof UpstreamError) return NextResponse.json({ error: error.message, code: error.code, upstreamStatus: error.status }, { status: 502 });
-    if (error instanceof Error && error.name === "TimeoutError") return NextResponse.json({ error: "AI 回應逾時，請稍後再試。" }, { status: 504 });
+    const response = upstreamResponse(error);
+    if (response) return response;
     throw error;
   }
 }
