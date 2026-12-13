@@ -113,6 +113,20 @@
       "when": 1797146496232,
       "tag": "0015_course_seed_229f6966_9",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1797147515681,
+      "tag": "0016_ai_learning_paths",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1797152618136,
+      "tag": "0017_home_school",
+      "breakpoints": true
     }
   ]
 }

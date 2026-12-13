@@ -139,14 +139,6 @@ button { cursor: pointer; }
 .relation-row { display: flex; width: 100%; align-items: center; gap: .65rem; border: 1px solid rgb(23 33 31 / 7%); border-radius: 14px; background: #fafbf9; padding: .7rem; transition: .18s; }
 .relation-row:hover { border-color: rgb(23 33 31 / 18%); background: white; transform: translateX(2px); }
 .relation-dot { width: 9px; height: 9px; flex: none; border-radius: 50%; }
-.map-savebar { border-color: var(--border); background: var(--surface); }
-.map-name-input { border-color: var(--border); background: var(--surface-2); color: var(--foreground); }
-.save-map-button { background: linear-gradient(135deg, #8b6aa3, #7580c5); color: white; }
-.history-button { border-color: var(--border); background: var(--surface-2); color: var(--foreground); }
-.saved-map-row { border-color: var(--border); background: var(--surface-2); }
-.mini-action { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 9px; color: var(--subtle-text); }
-.mini-action:hover { background: var(--surface); color: var(--foreground); }
-.mini-action.danger:hover { color: #d84d3f; }
 
 html[data-theme="dark"] .app-shell header nav,
 html[data-theme="dark"] .app-shell aside,
@@ -578,7 +570,6 @@ html[data-theme="dark"] .plan-conflict-label { color: #ff98a6; }
 .study-profile-counts section > p { margin-top: 7px; color: var(--subtle-text); font-size: .76rem; }
 .study-profile-counts dl > div { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px solid var(--border); padding-block: 7px; font-size: .76rem; }
 .study-profile-counts dd { flex: none; color: var(--subtle-text); font-weight: 750; }
-.confirm-delete { width: auto; padding: 0 .45rem; font-size: .62rem; font-weight: 900; }
 
 @media (max-width: 760px) {
   .learning-graph { grid-template-columns: minmax(0, 1fr); gap: 12px; border-radius: 16px; }
@@ -641,3 +632,29 @@ html[data-theme="dark"] .path-warning, html[data-theme="dark"] .roadmap-course .
 .transcript-result-tied img { width: min(100%, 7.5rem); height: auto; }
 .transcript-result-tied small { color: var(--subtle-text); font-size: .72rem; }
 .profile-analysis .transcript-result-hero { border-radius: 22px; }
+
+/* Skill level chips on the AI learning path: text and background keep at least WCAG AA contrast in both themes. */
+.level-chip { border-color: #8aa0ad; background: #eceff1; color: #263238; }
+.level-chip[data-level="有基礎"] { border-color: #5fa56b; background: #dcf1de; color: #12461f; }
+.level-chip[data-level="進階"] { border-color: #6d95d8; background: #dbe8fc; color: #16306e; }
+html[data-theme="dark"] .level-chip { border-color: #7b8b95; background: #38424a; color: #eef2f4; }
+html[data-theme="dark"] .level-chip[data-level="有基礎"] { border-color: #5fa56b; background: #1d4a2b; color: #dcf7e1; }
+html[data-theme="dark"] .level-chip[data-level="進階"] { border-color: #6d95d8; background: #1d3a6b; color: #e0ecff; }
+
+/* Filter panel (探索 > 課程列表): uses theme variables so it follows light and dark mode. */
+:root { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+.filter-panel { border-color: var(--border); background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--foreground); }
+.filter-toggle { border-color: var(--border); background: var(--surface); color: var(--foreground); }
+.filter-group-label { color: var(--subtle-text); }
+/* The dark overrides above repaint every .filter-button; restore the selected state so it stays visible. */
+html[data-theme="dark"] .app-shell .filter-button-active,
+html[data-theme="dark"] .app-shell .filter-button-active:hover { border-color: #a98cc2; background: #8b6aa3; color: #ffffff; }
+html[data-theme="dark"] .app-shell .filter-button:not(.filter-button-active):hover { border-color: #a98cc2; background: var(--surface-2); color: var(--foreground); }
+
+/* Red school badge: a course from the school that is not the student's home school (AA contrast in both themes). */
+.school-flag { display: inline-flex; align-items: center; flex: none; border: 1px solid #d98080; border-radius: 999px; background: #fde8e8; padding: 0 .45rem; color: #9b1c1c; font-size: .68rem; font-weight: 800; line-height: 1.35rem; }
+html[data-theme="dark"] .school-flag { border-color: #b8545e; background: #4d1c22; color: #ffdada; }
+.home-school-option { display: inline-flex; align-items: center; gap: .45rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); padding: .4rem .9rem; font-size: .875rem; font-weight: 700; cursor: pointer; }
+.home-school-option[data-selected="true"] { border-color: var(--nccu); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--nccu); }
+.roadmap-other-school { align-self: end; }

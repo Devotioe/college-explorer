@@ -5,6 +5,7 @@ import { pbkdf2 } from "@noble/hashes/pbkdf2.js";
 import { sha256 as sha256Hash } from "@noble/hashes/sha2.js";
 import { env } from "cloudflare:workers";
 import { cookies } from "next/headers";
+import { DEFAULT_HOME_SCHOOL, parseSchool, type School } from "./home-school";
 
 export const SESSION_COOKIE = "course_compass_session";
 const SCRYPT_VERSION = "scrypt-v1$";
@@ -12,7 +13,7 @@ const SCRYPT_OPTIONS = { N: 2 ** 14, r: 8, p: 5, maxmem: 32 * 1024 * 1024 };
 const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 const UNKNOWN_USER_SALT = new Uint8Array(16);
 
-export type PasswordUser = { id: string; email: string; displayName: string };
+export type PasswordUser = { id: string; email: string; displayName: string; homeSchool: School };
 
 function getDatabase() {
   if (!env.DB) throw new Error("D1 尚未連線");
@@ -69,7 +70,7 @@ export async function registerPasswordUser(emailInput: string, displayNameInput:
   if (password.length < 8 || password.length > 128) throw new Error("密碼需為 8 至 128 個字元");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const passwordHash = await derivePassword(password, salt);
-  const user = { id: crypto.randomUUID(), email, displayName };
+  const user: PasswordUser = { id: crypto.randomUUID(), email, displayName, homeSchool: DEFAULT_HOME_SCHOOL };
   try {
     await getDatabase().prepare("INSERT INTO password_users (id, email, display_name, password_salt, password_hash, password_iterations, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .bind(user.id, user.email, user.displayName, toBase64Url(salt), passwordHash, 0, Date.now()).run();
@@ -83,7 +84,7 @@ export async function registerPasswordUser(emailInput: string, displayNameInput:
 export async function authenticatePasswordUser(emailInput: string, password: string) {
   if (password.length < 8 || password.length > 128) return null;
   const email = normalizeEmail(emailInput);
-  const row = await getDatabase().prepare("SELECT id, email, display_name AS displayName, password_salt AS passwordSalt, password_hash AS passwordHash, password_iterations AS passwordIterations FROM password_users WHERE email = ? LIMIT 1")
+  const row = await getDatabase().prepare("SELECT id, email, display_name AS displayName, home_school AS homeSchool, password_salt AS passwordSalt, password_hash AS passwordHash, password_iterations AS passwordIterations FROM password_users WHERE email = ? LIMIT 1")
     .bind(email).first<PasswordUser & { passwordSalt: string; passwordHash: string; passwordIterations: number }>();
   if (!row) {
     // 找不到帳號時也跑一次同樣成本的 scrypt，讓回應時間不會透露這個 Email 有沒有註冊。
@@ -94,7 +95,7 @@ export async function authenticatePasswordUser(emailInput: string, password: str
   const candidate = row.passwordHash.startsWith(SCRYPT_VERSION)
     ? await derivePassword(password, salt)
     : deriveLegacyPassword(password, salt, row.passwordIterations);
-  return constantTimeEqual(candidate, row.passwordHash) ? { id: row.id, email: row.email, displayName: row.displayName } : null;
+  return constantTimeEqual(candidate, row.passwordHash) ? { id: row.id, email: row.email, displayName: row.displayName, homeSchool: parseSchool(row.homeSchool) ?? DEFAULT_HOME_SCHOOL } : null;
 }
 
 export async function createPasswordSession(userId: string) {
@@ -115,10 +116,14 @@ export async function getCurrentPasswordUser(): Promise<PasswordUser | null> {
   const token = (await cookies()).get(SESSION_COOKIE)?.value;
   if (!token) return null;
   const now = Date.now();
-  const row = await getDatabase().prepare(`SELECT u.id, u.email, u.display_name AS displayName
+  const row = await getDatabase().prepare(`SELECT u.id, u.email, u.display_name AS displayName, u.home_school AS homeSchool
     FROM password_sessions s JOIN password_users u ON u.id = s.user_id
     WHERE s.token_hash = ? AND s.expires_at > ? LIMIT 1`).bind(await sha256(token), now).first<PasswordUser>();
-  return row ?? null;
+  return row ? { ...row, homeSchool: parseSchool(row.homeSchool) ?? DEFAULT_HOME_SCHOOL } : null;
+}
+
+export async function setHomeSchool(userId: string, homeSchool: School) {
+  await getDatabase().prepare("UPDATE password_users SET home_school = ? WHERE id = ?").bind(homeSchool, userId).run();
 }
 
 export function passwordSessionCookie(token: string, request: Request) {

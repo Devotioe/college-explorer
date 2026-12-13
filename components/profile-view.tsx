@@ -7,8 +7,10 @@ import { initialTheme, readStoredTheme, type Theme } from "../lib/theme";
 import { primaryMascot } from "../lib/nccu-study-profile";
 import { PROFILE_TABS, groupRecordsBySemester, parseProfileHash, profileHref, type ProfileTab, type RecordStatus } from "../lib/profile-records";
 import type { TranscriptLibrary } from "../lib/transcript-review";
+import { HOME_SCHOOL_KEY, schoolNames, type School } from "../lib/home-school";
 import { AccountMenu } from "./account-menu";
 import { AuthDialog, type Account } from "./auth-dialog";
+import { SavedPathsPanel } from "./saved-paths-panel";
 import { TranscriptResult } from "./transcript-result";
 import { TranscriptDialog } from "./transcript-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs";
@@ -24,6 +26,8 @@ function formatDate(value: string) {
 export function ProfileView({ initialUser, initialLibrary }: { initialUser: Account | null; initialLibrary: TranscriptLibrary | null }) {
   const [user] = useState(initialUser);
   const [library, setLibrary] = useState(initialLibrary);
+  const [homeSchool, setHomeSchoolState] = useState<School>(initialUser?.homeSchool ?? "NCCU");
+  const [schoolMessage, setSchoolMessage] = useState("");
   const [tab, setTab] = useState<ProfileTab>("account");
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [authOpen, setAuthOpen] = useState(false);
@@ -48,6 +52,22 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
     const next = theme === "light" ? "dark" : "light";
     setTheme(next);
     localStorage.setItem("course-compass-theme", next);
+  };
+  // 本校 is saved on the account; the AI learning path and the red school badge follow it.
+  const changeHomeSchool = async (next: School) => {
+    if (next === homeSchool) return;
+    const previous = homeSchool;
+    setHomeSchoolState(next);
+    setSchoolMessage("");
+    try {
+      const response = await fetch("/api/auth/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ homeSchool: next }) });
+      if (!response.ok) throw new Error();
+      try { localStorage.setItem(HOME_SCHOOL_KEY, next); } catch { /* storage is optional */ }
+      setSchoolMessage("已儲存");
+    } catch {
+      setHomeSchoolState(previous);
+      setSchoolMessage("儲存失敗，請稍後再試。");
+    }
   };
   const changeTab = (value: string) => {
     const next = parseProfileHash(value);
@@ -111,7 +131,7 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
         <p className="mt-1 text-sm">登入後可以管理帳號、上傳成績單、查看修課吉祥物與修課紀錄。</p>
         <button type="button" className="primary-action mt-4" onClick={() => setAuthOpen(true)}><LogIn size={16} aria-hidden="true" />登入 / 註冊</button>
       </section> : <Tabs value={tab} onValueChange={changeTab} className="mt-5">
-        <TabsList className="profile-tabs grid h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full grid-cols-3 gap-1 sm:inline-flex sm:w-fit" aria-label="個人檔案分頁">
+        <TabsList className="profile-tabs grid h-auto group-data-[orientation=horizontal]/tabs:h-auto w-full grid-cols-2 gap-1 sm:inline-flex sm:w-fit" aria-label="個人檔案分頁">
           {PROFILE_TABS.map(({ id, label }) => <TabsTrigger key={id} value={id} className="h-9 flex-none px-3">{label}</TabsTrigger>)}
         </TabsList>
 
@@ -123,6 +143,17 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
               <div><dt>Email</dt><dd>{user.email}</dd></div>
               <div><dt>成績單</dt><dd>{transcripts.length} 份{active ? "，使用中：" + active.fileName : ""}</dd></div>
             </dl>
+            <fieldset className="mt-4 grid gap-2" data-home-school>
+              <legend className="text-sm font-bold">本校</legend>
+              <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="本校">
+                {(["NCCU", "NTHU"] as const).map((school) => <label key={school} className="home-school-option" data-selected={homeSchool === school}>
+                  <input type="radio" name="home-school" value={school} checked={homeSchool === school} onChange={() => void changeHomeSchool(school)} />
+                  {schoolNames[school]}
+                </label>)}
+              </div>
+              <p className="text-sm text-[var(--subtle-text)]">AI 學習路徑會優先從本校挑課；開啟「納入外校課程」時，另一所學校的課會在課程方塊上標示紅色校名。預設是政大。</p>
+              {schoolMessage && <p className="text-sm font-bold" role="status">{schoolMessage}</p>}
+            </fieldset>
             <p className="mt-3 text-sm text-[var(--subtle-text)]">目前還不支援修改顯示名稱、Email 或密碼。</p>
             <button type="button" className="secondary-action mt-4" onClick={logout}>登出</button>
           </section>
@@ -162,6 +193,10 @@ export function ProfileView({ initialUser, initialLibrary }: { initialUser: Acco
             </ul>}
             <p className="mt-3 text-xs text-[var(--subtle-text)]">要重新命名成績單，可以在上傳視窗的歷史紀錄裡編輯。</p>
           </section>
+        </TabsContent>
+
+        <TabsContent value="paths" className="mt-3">
+          <SavedPathsPanel />
         </TabsContent>
 
         <TabsContent value="records" className="mt-3">

@@ -3,7 +3,7 @@
 import { AlertTriangle, LoaderCircle, ShieldCheck, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 
-export type Account = { id: string; email: string; displayName: string };
+export type Account = { id: string; email: string; displayName: string; homeSchool?: "NCCU" | "NTHU" };
 // Why the dialog opened: only changes the sentence under the title.
 export type AuthPurpose = "transcript" | "map" | "login" | "profile";
 
