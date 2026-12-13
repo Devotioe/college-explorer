@@ -640,3 +640,14 @@ html[data-theme="dark"] .path-warning, html[data-theme="dark"] .roadmap-course .
 html[data-theme="dark"] .level-chip { border-color: #7b8b95; background: #38424a; color: #eef2f4; }
 html[data-theme="dark"] .level-chip[data-level="有基礎"] { border-color: #5fa56b; background: #1d4a2b; color: #dcf7e1; }
 html[data-theme="dark"] .level-chip[data-level="進階"] { border-color: #6d95d8; background: #1d3a6b; color: #e0ecff; }
+
+/* Filter panel (探索 > 課程列表): uses theme variables so it follows light and dark mode. */
+:root { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+.filter-panel { border-color: var(--border); background: color-mix(in srgb, var(--surface) 85%, transparent); color: var(--foreground); }
+.filter-toggle { border-color: var(--border); background: var(--surface); color: var(--foreground); }
+.filter-group-label { color: var(--subtle-text); }
+/* The dark overrides above repaint every .filter-button; restore the selected state so it stays visible. */
+html[data-theme="dark"] .app-shell .filter-button-active,
+html[data-theme="dark"] .app-shell .filter-button-active:hover { border-color: #a98cc2; background: #8b6aa3; color: #ffffff; }
+html[data-theme="dark"] .app-shell .filter-button:not(.filter-button-active):hover { border-color: #a98cc2; background: var(--surface-2); color: var(--foreground); }

@@ -566,7 +566,7 @@ export default function Home() {
         </> : (
           <section className={`mt-7 grid gap-6 ${view === "discover" ? "xl:grid-cols-[260px_minmax(0,1fr)]" : ""}`}>
             {view === "discover" && <aside className={`${filtersOpen ? "block" : "hidden"} xl:block`}>
-              <div className="sticky top-24 rounded-3xl border border-black/8 bg-white/80 p-5 shadow-sm">
+              <div className="filter-panel sticky top-24 rounded-3xl border p-5 shadow-sm">
                 <div className="mb-5 flex items-center justify-between"><h2 className="flex items-center gap-2 text-sm font-bold"><SlidersHorizontal size={17} />篩選條件</h2><button className="text-xs font-semibold text-[#d65f43]" onClick={resetFilters}>清除</button></div>
                 <FilterGroup label="學校"><FilterButton active={school === "ALL"} onClick={() => updateDiscovery({ school: "ALL" })}>全部</FilterButton><FilterButton active={school === "NTHU"} onClick={() => updateDiscovery({ school: "NTHU" })}>清大</FilterButton><FilterButton active={school === "NCCU"} onClick={() => updateDiscovery({ school: "NCCU" })}>政大</FilterButton></FilterGroup>
                 <FilterGroup label="課程層級"><FilterButton active={level === "ALL"} onClick={() => updateDiscovery({ level: "ALL" })}>全部</FilterButton><FilterButton active={level === "大學部"} onClick={() => updateDiscovery({ level: "大學部" })}>大學部</FilterButton><FilterButton active={level === "研究所"} onClick={() => updateDiscovery({ level: "研究所" })}>研究所</FilterButton></FilterGroup>
@@ -577,7 +577,7 @@ export default function Home() {
             <div>
               <div className="mb-4 flex items-end justify-between gap-3">
                 <h1 className="text-2xl font-bold tracking-tight">{view === "favorites" ? "我的收藏" : query.trim() ? "搜尋結果" : "探索課程"}</h1>
-                {view === "discover" && <button className="flex items-center gap-2 rounded-xl border border-black/10 bg-white px-3 py-2 text-xs font-bold xl:hidden" onClick={() => setFiltersOpen((open) => !open)}><SlidersHorizontal size={15} /> 篩選</button>}
+                {view === "discover" && <button className="filter-toggle flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold xl:hidden" onClick={() => setFiltersOpen((open) => !open)}><SlidersHorizontal size={15} /> 篩選</button>}
               </div>
               {view === "discover" ? <>
                 <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -859,7 +859,7 @@ function CourseDetailsModal({ course, requestedCode, favorite, planEntries, addT
   </div></div>;
 }
 
-function FilterGroup({ label, children }: { label: string; children: React.ReactNode }) { return <div className="mb-5"><p className="mb-2 text-xs font-bold text-[#64706c]">{label}</p><div className="flex flex-wrap gap-2">{children}</div></div>; }
+function FilterGroup({ label, children }: { label: string; children: React.ReactNode }) { return <div className="mb-5"><p className="filter-group-label mb-2 text-xs font-bold">{label}</p><div className="flex flex-wrap gap-2">{children}</div></div>; }
 function FilterButton({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) { return <button className={`filter-button ${active ? "filter-button-active" : ""}`} onClick={onClick}>{active && <Check size={11} />}{children}</button>; }
 
 const mapStatusLabel = { passed: "已符合先修", recorded: "有修課紀錄", "no-record": "無成績單紀錄" };
