@@ -1,7 +1,9 @@
 // Simulates many visitors opening the home page while the D1 catalogue is incomplete (for example
 // right after a deploy that changes course-seed.json). Each visitor runs the same loop as
-// hooks/use-course-catalog.ts. LOCAL build only: this wipes and re-imports the local catalogue.
+// hooks/use-course-catalog.ts. LOCAL build only: this removes part of the local catalogue (make-incomplete.mjs) and lets the visitors re-import it.
 // Usage: node tests/load/bootstrap-herd.mjs [visitors=30] [spreadSeconds=5] [baseUrl]
+import { makeIncomplete } from "./make-incomplete.mjs";
+
 const [visitorsArg = "30", spreadArg = "5", base = "http://127.0.0.1:8787"] = process.argv.slice(2);
 const post = (cursor) => fetch(`${base}/api/courses/bootstrap`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ cursor }) });
 const total = async () => (await (await fetch(`${base}/api/courses?pageSize=1`)).json()).pagination.total;
@@ -22,7 +24,7 @@ async function visitor() {
   } catch (error) { return { ok: false, posts, ms: performance.now() - t0, why: String(error) }; }
 }
 
-await post(0); // leave the catalogue incomplete, as after a seed change
+makeIncomplete(); // leave the catalogue incomplete, as after a seed change
 const samples = [];
 let sampling = true;
 (async () => { while (sampling) { samples.push(await total()); await new Promise((r) => setTimeout(r, 200)); } })();

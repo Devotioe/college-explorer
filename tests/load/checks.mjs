@@ -1,8 +1,8 @@
 // Behaviour checks under concurrency and with hostile input, against a LOCAL build only.
-// Usage: node tests/load/checks.mjs [baseUrl=http://127.0.0.1:8787]
-// Some checks are destructive to the local D1 (the bootstrap wipe); the script re-imports the
-// catalogue at the end.
+// Usage: node tests/load/checks.mjs [baseUrl=http://127.0.0.1:8787] Some checks change the local D1 (make-incomplete.mjs removes part of
+// the catalogue); the script re-imports the catalogue at the end.
 import { registerUser } from "./scenarios.mjs";
+import { makeIncomplete } from "./make-incomplete.mjs";
 
 const base = process.argv[2] ?? "http://127.0.0.1:8787";
 const results = [];
@@ -24,20 +24,22 @@ async function courseTotal() {
   return (await (await fetch(base + "/api/courses?pageSize=1")).json()).pagination.total;
 }
 
-// 1. Unauthenticated bootstrap can wipe the NCCU catalogue.
+// 1. An anonymous bootstrap call must not be able to shrink the catalogue.
 {
   const before = await courseTotal();
   const res = await post("/api/courses/bootstrap", { cursor: 999999 });
   await post("/api/courses/bootstrap", { cursor: 0 });
-  const afterWipe = await courseTotal();
-  record("bootstrap needs no login and cursor=0 deletes NCCU courses", false,
-    `anonymous POST status ${res.status}; courses before ${before}, after one anonymous cursor=0 call ${afterWipe}`);
-  // Two clients importing at the same time.
+  const afterAnon = await courseTotal();
+  record("anonymous bootstrap calls leave the full catalogue untouched", before === 4804 && afterAnon === before,
+    `anonymous POST status ${res.status}; courses before ${before}, after anonymous cursor=999999 and cursor=0 calls ${afterAnon}`);
+  // Three clients importing at the same time while the catalogue is incomplete.
+  makeIncomplete();
+  const incomplete = await courseTotal();
   await Promise.all([bootstrapAll(), bootstrapAll(), bootstrapAll()]);
   const afterRace = await courseTotal();
   const status = await (await fetch(base + "/api/courses/bootstrap")).json();
   record("3 concurrent bootstraps end with full catalogue", afterRace === 4804 && status.done,
-    `total ${afterRace}, bootstrap status ${JSON.stringify(status)}`);
+    `total ${incomplete} before, ${afterRace} after; bootstrap status ${JSON.stringify(status)}`);
 }
 
 // 2. AI learning path reaches the OpenAI key check without a login.
