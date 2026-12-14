@@ -8,6 +8,7 @@ import { getCurrentPasswordUser } from "../../../lib/password-auth";
 import { normalizeNccuDepartment } from "../../../lib/nccu-study-profile";
 import { readTranscriptLibrary } from "../../../lib/transcript-library";
 import { normalizeTranscriptAcademicYear, transcriptFileNameLimit } from "../../../lib/transcript-review";
+import { enforceRateLimit } from "../../../lib/request-rate-limit";
 
 const confirmedTranscript = z.object({
   fileName: z.string().optional(),
@@ -47,7 +48,13 @@ export async function POST(request: Request) {
   const user = await getCurrentPasswordUser();
   if (!user) return NextResponse.json({ error: "請先登入" }, { status: 401 });
   if (!env.DB) return NextResponse.json({ error: "D1 尚未連線" }, { status: 503 });
-  const parsed = confirmedTranscript.safeParse(await request.json().catch(() => null));
+  const limited = await enforceRateLimit(env.DB, request, "transcript", user.id);
+  if (limited) return limited;
+  const input = await request.json().catch(() => null) as { rows?: unknown } | null;
+  if (!Array.isArray(input?.rows) || input.rows.length > 300) {
+    return NextResponse.json({ error: "成績單格式有誤，每份最多可保存 300 筆學期成績。" }, { status: 400 });
+  }
+  const parsed = confirmedTranscript.safeParse(input);
   if (!parsed.success) return NextResponse.json({ error: "成績單格式有誤，每份最多可保存 300 筆學期成績。" }, { status: 400 });
   const body = parsed.data;
   if (body.fileType === "sample") return NextResponse.json({ error: "請使用上傳的成績單。" }, { status: 400 });

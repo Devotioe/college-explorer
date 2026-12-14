@@ -151,8 +151,8 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `POST /api/semantic-search` | 自然語言概念檢索，回傳命中來源片段 | `data/course-seed.json` |
 | `POST /api/auth/register\|login\|logout`、`GET /api/auth/me` | Email／密碼帳號與工作階段 | D1 |
 | `GET\|POST /api/learning-path/saved`、`GET\|PATCH\|DELETE /api/learning-path/saved/:id` | 已儲存的 AI 學習路徑：列表、建立、開啟、改名／儲存修改、刪除（全部限本人，未登入回 401） | D1 `ai_learning_paths` |
-| `POST /api/learning-path/ai` | AI 學習路徑（延伸模式只挑新增的課並排進剩餘空間）：拆解目標、檢索候選課、挑課並排學期（登入時排除已修課） | OpenAI + `data/course-seed.json` + D1 成績單 |
-| `POST /api/learning-path/ai/skills` | AI 學習路徑第一步：拆解目標、判斷程度，並針對不確定的能力產生問卷（回傳簽章 token）；可帶 `current`（目前的路徑）讓 AI 判斷延伸或換新目標，`mode` 可強制指定 | OpenAI + D1 成績單 |
+| `POST /api/learning-path/ai` | 限登入。拆解目標、檢索候選課、挑課並排學期，排除已修課。延伸模式只挑新增的課並排進剩餘空間。 | OpenAI + `data/course-seed.json` + D1 成績單 |
+| `POST /api/learning-path/ai/skills` | 限登入。拆解目標、判斷程度，並針對不確定的能力產生問卷與簽章 token。可帶 `current`（目前的路徑）讓 AI 判斷延伸或更換目標，或以 `mode` 指定模式。 | OpenAI + D1 成績單 |
 | `POST /api/ocr/transcript` | 成績單方向判斷與課程欄位 OCR（需登入） | OpenAI + 政大課程目錄 |
 | `POST /api/ocr/transcript/course-titles` | 以政大課程目錄校正 OCR 課名（需登入） | 政大課程目錄 |
 | `GET\|POST /api/transcripts` | 列出及保存使用者確認後的成績單課程（需登入） | D1 |
@@ -175,6 +175,7 @@ vite.config.ts              vinext、Sites、OCR 前處理、Cloudflare 外掛�
 | `password_users`、`password_sessions` | Email 帳號（PBKDF2 雜湊）與工作階段（HttpOnly cookie `course_compass_session`） |
 | `recommendation_maps` | 舊的個人推薦地圖資料。課程地圖已不再儲存，這張表保留但不再使用（不刪除，也不改既有 migration） |
 | `ai_learning_paths` | 已儲存的 AI 學習路徑：名稱、目標、學期數、學分上限、課程數、完整結果 JSON（含手動排序 `manualLayout` 與換課 `swaps`）、建立／更新時間；隨帳號刪除而刪除 |
+| `request_rate_limits` | 登入、註冊、AI、OCR 和成績單寫入的短期用量計數。到期的計數會分批清除。 |
 | `transcript_uploads`、`transcript_course_rows` | 已確認的成績單（檔名、本科系、入學年度）與其課程列（學期、課名、課號、學分、成績） |
 | `transcript_analysis_sources` | 每位使用者目前用來分析的成績單 |
 
@@ -259,7 +260,7 @@ python -m unittest discover -s tests -p 'test_*.py'
 
 ### 1. 取得專案並安裝 Node.js 依賴
 
-準備 Git、Node.js `>=22.13.0`（建議 Node.js 24）和 Python 3.12。第一次下載時，在終端機執行下列指令。已經有專案的同學，在原本的 `college-explorer` 資料夾內執行 `git pull` 和 `npm run install:ci` 即可。
+準備 Git、Node.js `>=22.19.0`（建議 Node.js 24）和 Python 3.12。第一次下載時，在終端機執行下列指令。已經有專案的同學，在原本的 `college-explorer` 資料夾內執行 `git pull` 和 `npm run install:ci` 即可。
 
 ```bash
 git clone https://github.com/Devotioe/college-explorer.git
@@ -338,6 +339,8 @@ npm run dev
 | `OCR 的 OpenAI API 額度已用完` | 檢查建立金鑰的 OpenAI API 專案所屬組織的帳務與額度。 |
 
 部署到線上時，在 Cloudflare Worker 的 **Secrets** 另外設定 `OPENAI_API_KEY`。本機 `.dev.vars` 用於本機開發。
+
+AI 學習路徑與 OCR 需要登入，超過用量限制會回 `429` 並附 `Retry-After`。OCR 單檔上限 10 MB，整個上傳請求上限 12 MB。部署時要套用 `0018_request_rate_limits`；本機使用 `npm run db:migrate:local`。已存到帳號的路徑可照常載入，瀏覽器只會讀取目前帳號的草稿。
 
 ### 更新清大資料
 

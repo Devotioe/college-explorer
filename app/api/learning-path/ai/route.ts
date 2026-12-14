@@ -22,9 +22,9 @@ import {
 const goalStatsByScope = new Map<string, TextStats>();
 
 export async function POST(request: Request) {
-  const parsed = await parseGoalRequest(request);
+  const parsed = await parseGoalRequest(request, true);
   if (!parsed.ok) return parsed.response;
-  const { body, goal } = parsed;
+  const { body, goal, userId } = parsed;
   let homeSchool: School = parsed.homeSchool;
   let includeOther = parsed.includeOther;
   const semesters = intInRange(body.semesters, 4, 1, 8);
@@ -32,12 +32,12 @@ export async function POST(request: Request) {
   const start = typeof body.startTerm === "string" && parsePlanTerm(body.startTerm) || nextAcademicTerm(new Date());
 
   const { courses, index } = getCatalog();
-  const taken = await readTakenCourses(courses);
+  const taken = await readTakenCourses(courses, userId);
   const isTaken = (course: CatalogCourse) => taken.ids.has(course.id) || taken.titles.has(titleKey(course.title));
   // Without a token (a direct API call) the current path comes from the body; with one, from the token.
   const bodyCurrent = body.skillsToken === undefined ? readCurrentPath(body.current, courses) : undefined;
   if (bodyCurrent instanceof NextResponse) return bodyCurrent;
-  const signal = AbortSignal.timeout(150_000);
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(150_000)]);
   const usage: TokenUsage[] = [];
 
   try {
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
       if (mode === "extend") current = bodyCurrent;
     } else {
       const stageOne = await verifyToken<StageOnePayload>(body.skillsToken, signingSecret());
-      if (!stageOne || stageOne.goal !== goal || stageOne.user !== taken.userId) {
+      if (!stageOne || stageOne.goal !== goal || stageOne.user !== userId) {
         return NextResponse.json({ error: "上一步的分析已過期或和目前的目標不符，請重新產生。", code: "STAGE_ONE_INVALID" }, { status: 400 });
       }
       usage.push(...stageOne.usage);

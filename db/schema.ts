@@ -1,6 +1,16 @@
 import { index, integer, primaryKey, real, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
 
+export const requestRateLimits = sqliteTable(
+  "request_rate_limits",
+  {
+    key: text("key").primaryKey().notNull(),
+    hits: integer("hits").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (table) => [index("request_rate_limits_expires_at_idx").on(table.expiresAt)],
+);
+
 export const courses = sqliteTable(
   "courses",
   {

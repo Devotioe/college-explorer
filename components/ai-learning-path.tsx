@@ -56,7 +56,7 @@ type AiPathResponse = AiPathResult & {
 type SavedLink = { id: string; name: string; snapshot: string | null };
 type StoredPath = AiPathResult & { manualLayout?: PathLayout | null; swaps?: SwapStep[]; saved?: SavedLink | null };
 
-const storageKey = "course-compass-ai-learning-path";
+const draftStoragePrefix = "course-compass-ai-learning-path:user:";
 // The retired generic questionnaire stored its answers here; they are removed on load.
 const retiredQuestionnaireKey = "course-compass-ai-learning-path-questionnaire";
 const semesterChoices = [1, 2, 3, 4, 5, 6, 7, 8];
@@ -104,24 +104,27 @@ function QuestionDialog({ reply, answers, setAnswers, onSubmit }: {
   </DialogContent>;
 }
 
-function readStoredResult(): StoredPath | null {
+function readStoredResult(key: string | null): StoredPath | null {
+  if (!key) return null;
   try {
-    const value = JSON.parse(localStorage.getItem(storageKey) ?? "null") as StoredPath | null;
+    const value = JSON.parse(localStorage.getItem(key) ?? "null") as StoredPath | null;
     return value && Array.isArray(value.courses) && Array.isArray(value.skills) && parsePlanTerm(value.startTerm) ? value : null;
   } catch {
     return null;
   }
 }
 
-export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCourse, openSignIn, homeSchool, setHomeSchool }: {
+export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignIn, homeSchool, setHomeSchool }: {
   homeSchool: School;
   setHomeSchool: (school: School) => void;
-  signedIn: boolean;
+  accountId?: string;
   openSignIn: () => void;
   hasTranscript: boolean;
-  openTranscript: () => void;
   openCourse: (courseId: string) => void;
 }) {
+  const signedIn = Boolean(accountId);
+  // The old shared draft has no reliable owner and must never be shown to another account.
+  const storageKey = accountId ? draftStoragePrefix + encodeURIComponent(accountId) : null;
   const [goal, setGoal] = useState("");
   const [semesters, setSemesters] = useState(4);
   const [creditCap, setCreditCap] = useState(DEFAULT_CREDIT_CAP);
@@ -180,11 +183,11 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   useEffect(() => {
     queueMicrotask(async () => {
       try { localStorage.removeItem(retiredQuestionnaireKey); } catch { /* storage is optional */ }
-      const draft = readStoredResult();
+      const draft = readStoredResult(storageKey);
       // "?path=<id>" (from 我的學習路徑) opens a saved path in this view.
       const pathId = new URLSearchParams(window.location.search).get("path");
       if (pathId) {
-        window.history.replaceState(null, "", window.location.pathname + "?view=map");
+        if (signedIn) window.history.replaceState(null, "", window.location.pathname + "?view=map");
         const unsaved = draft && (!draft.saved || draft.saved.snapshot !== savedSnapshot({ ...draft, manualLayout: draft.manualLayout ?? null }));
         if (!signedIn) {
           setError("請先登入，才能開啟儲存的學習路徑。");
@@ -205,7 +208,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
     });
     // Runs once per mounted account (the page remounts this component when the account changes).
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signedIn]);
+  }, [signedIn, storageKey]);
 
   const terms = useMemo(() => {
     const start = result && parsePlanTerm(result.startTerm);
@@ -222,10 +225,10 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   const explanations = useMemo(() => new Map(manualLayout ? [] : plan?.overflow.map((course) => [course.id, course.explanation]) ?? []), [plan, manualLayout]);
 
   useEffect(() => {
-    if (!result) return;
+    if (!result || !storageKey) return;
     // The unsaved draft: survives a reload, is replaced by the next generated or opened path.
     try { localStorage.setItem(storageKey, JSON.stringify({ ...result, semesters, creditCap, manualLayout, swaps, saved })); } catch { /* storage is optional */ }
-  }, [result, semesters, creditCap, manualLayout, swaps, saved]);
+  }, [result, semesters, creditCap, manualLayout, swaps, saved, storageKey]);
 
   // What a save would write; compared with the last saved snapshot to show saved / unsaved changes.
   const snapshot = useMemo(
@@ -375,6 +378,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
   };
   const generate = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (!signedIn) { openSignIn(); return; }
     if (loading || goal.trim().length < 2) return;
     const base = result && layout ? { result, manualLayout, swaps, saved, layout } : null;
     return run({ prompt: goal.trim(), base, semesters, creditCap, homeSchool, includeOther });
@@ -436,8 +440,7 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
         {signedIn && <a className="font-bold underline" href={profileHref("paths")}>管理</a>}
       </div>
       {!signedIn ? <div className="flex flex-wrap items-center gap-3">
-        <span>登入後可以把學習路徑存到帳號，之後隨時載入。{result && "目前的路徑只暫存在這台裝置。"}</span>
-        <Button type="button" size="sm" onClick={openSignIn}>登入後儲存</Button>
+        <span>登入後可產生、儲存及載入你的 AI 學習路徑。</span>
       </div> : paths.length === 0 ? <p className="text-[var(--subtle-text)]">還沒有儲存的路徑。產生一條路徑後，可以存在這裡。</p>
         : <ul className="grid max-h-52 gap-1.5 overflow-y-auto" aria-label="已儲存的路徑清單" data-saved-paths>
           {paths.map((path) => <li key={path.id} className={"flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 " + (saved?.id === path.id ? "border-[var(--nccu)] bg-[var(--surface-2)]" : "border-[var(--border)]")}>
@@ -492,15 +495,15 @@ export function AiLearningPath({ signedIn, hasTranscript, openTranscript, openCo
             </select>
           </label>
         </div>
-        <button type="submit" disabled={Boolean(loading) || goal.trim().length < 2}
+        <button type={signedIn ? "submit" : "button"} onClick={signedIn ? undefined : openSignIn}
+          disabled={Boolean(loading) || (signedIn && goal.trim().length < 2)}
           className="flex items-center gap-2 rounded-xl bg-[var(--nccu)] px-4 py-2 text-sm font-bold text-white disabled:opacity-50">
           {loading ? <Loader2 size={15} className="animate-spin" /> : <Sparkles size={15} />}
-          {loading === "analyzing" ? "分析目標中…" : loading ? "規劃中…" : result ? "產生" : "產生路徑"}
+          {!signedIn ? "登入後產生路徑" : loading === "analyzing" ? "分析目標中…" : loading ? "規劃中…" : result ? "產生" : "產生路徑"}
         </button>
       </div>
       {result && <p className="text-sm text-[var(--subtle-text)]" data-generate-hint>畫面上已有一條路徑：AI 會讀目前的路徑和你輸入的內容，判斷是在它上面加課，還是換成全新的目標。</p>}
-      {!signedIn ? <p className="text-sm">未登入時不會排除已修過的課。<button type="button" className="font-bold underline" onClick={openTranscript}>登入並匯入成績</button>可以讓推薦更準。</p>
-        : !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<a className="font-bold underline" href={profileHref("transcripts")}>到個人檔案匯入成績</a></p>}
+      {signedIn && !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<a className="font-bold underline" href={profileHref("transcripts")}>到個人檔案匯入成績</a></p>}
     </form>
     {error && <p className="mt-3 font-bold text-[#d65f43]" role="alert">{error}</p>}
     {loading && <p className="mt-3" role="status">{loading === "analyzing" ? "正在拆解目標、判斷你的程度…" : "正在檢索課程並排課，大約需要十幾秒。"}</p>}

@@ -62,12 +62,16 @@ export function normalizeEmail(value: string) {
   return value.trim().toLowerCase();
 }
 
+export class RegistrationError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+
 export async function registerPasswordUser(emailInput: string, displayNameInput: string, password: string) {
   const email = normalizeEmail(emailInput);
   const displayName = displayNameInput.trim().slice(0, 40);
-  if (!/^\S+@\S+\.\S+$/.test(email)) throw new Error("請輸入有效的 Email");
-  if (!displayName) throw new Error("請輸入顯示名稱");
-  if (password.length < 8 || password.length > 128) throw new Error("密碼需為 8 至 128 個字元");
+  if (!/^\S+@\S+\.\S+$/.test(email)) throw new RegistrationError("請輸入有效的 Email");
+  if (!displayName) throw new RegistrationError("請輸入顯示名稱");
+  if (password.length < 8 || password.length > 128) throw new RegistrationError("密碼需為 8 至 128 個字元");
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const passwordHash = await derivePassword(password, salt);
   const user: PasswordUser = { id: crypto.randomUUID(), email, displayName, homeSchool: DEFAULT_HOME_SCHOOL };
@@ -75,7 +79,7 @@ export async function registerPasswordUser(emailInput: string, displayNameInput:
     await getDatabase().prepare("INSERT INTO password_users (id, email, display_name, password_salt, password_hash, password_iterations, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
       .bind(user.id, user.email, user.displayName, toBase64Url(salt), passwordHash, 0, Date.now()).run();
   } catch (error) {
-    if (String(error).toLowerCase().includes("unique")) throw new Error("這個 Email 已經註冊");
+    if (String(error).toLowerCase().includes("unique")) throw new RegistrationError("這個 Email 已經註冊", 409);
     throw error;
   }
   return user;
