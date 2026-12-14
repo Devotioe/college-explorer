@@ -127,6 +127,13 @@
       "when": 1797152618136,
       "tag": "0017_home_school",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797220345008,
+      "tag": "0018_request_rate_limits",
+      "breakpoints": true
     }
   ]
 }

@@ -11,6 +11,7 @@ import { readStructuredOutput, stageSettings, type Stage } from "../../../../lib
 import { getCourseTranscriptStatuses } from "../../../../lib/course-map";
 import { indexRecommendationCourses } from "../../../../lib/course-recommendations";
 import { getCurrentPasswordUser } from "../../../../lib/password-auth";
+import { enforceRateLimit } from "../../../../lib/request-rate-limit";
 import { readTranscriptLibrary } from "../../../../lib/transcript-library";
 
 // Shared by the two steps of the AI learning path: step one (skills + questions) and step two (the path).
@@ -57,6 +58,7 @@ export async function requestStructured(stage: Stage, instructions: string, inpu
       ...(settings.maxOutputTokens ? { max_output_tokens: settings.maxOutputTokens } : {}),
     }),
   }).catch(() => null);
+  if (signal.aborted) throw signal.reason;
   if (!response?.ok) {
     if (response?.status === 429) {
       const upstream = await response.json().catch(() => null) as { error?: { code?: string } } | null;
@@ -64,8 +66,7 @@ export async function requestStructured(stage: Stage, instructions: string, inpu
         throw new UpstreamError("OpenAI API 額度已用完，請補充額度後再試。", "AI_QUOTA_EXHAUSTED");
       }
     }
-    const detail = response ? await response.text().catch(() => "") : "network error";
-    console.error("AI learning path request failed", stage, settings.model, response?.status, detail.slice(0, 300));
+    console.error("AI learning path request failed", stage, settings.model, response?.status);
     throw new UpstreamError("AI 服務暫時無法使用，請稍後再試。", "AI_UNAVAILABLE", response?.status);
   }
   const payload = await response.json().catch(() => null) as {
@@ -91,10 +92,8 @@ export async function requestStructured(stage: Stage, instructions: string, inpu
   }
 }
 
-export async function readTakenCourses(courses: Map<string, CatalogCourse>) {
-  const user = await getCurrentPasswordUser().catch(() => null);
-  if (!user || !env.DB) return { signedIn: Boolean(user), userId: user?.id ?? "", ids: new Set<string>(), titles: new Set<string>(), rows: 0, completed: [] as TakenRow[] };
-  const library = await readTranscriptLibrary(user.id).catch(() => null);
+export async function readTakenCourses(courses: Map<string, CatalogCourse>, userId: string) {
+  const library = await readTranscriptLibrary(userId).catch(() => null);
   const rows = library?.activeTranscript?.rows ?? [];
   const statuses = getCourseTranscriptStatuses([...courses.values()], rows);
   // A failed undergraduate course ("recorded") can still be recommended again.
@@ -102,7 +101,7 @@ export async function readTakenCourses(courses: Map<string, CatalogCourse>) {
   // Parallel sections with the same title count as taken as well.
   const done = rows.filter(({ gradeRaw }) => isCompletedGrade(gradeRaw));
   const titles = new Set(done.map(({ courseName }) => titleKey(courseName)));
-  return { signedIn: true, userId: user.id, ids, titles, rows: rows.length, completed: done.map(({ courseName, gradeRaw }) => ({ name: courseName, grade: gradeRaw })) };
+  return { signedIn: true, ids, titles, rows: rows.length, completed: done.map(({ courseName, gradeRaw }) => ({ name: courseName, grade: gradeRaw } satisfies TakenRow)) };
 }
 
 export function intInRange(value: unknown, fallback: number, min: number, max: number) {
@@ -143,22 +142,28 @@ export function signingSecret() {
   return "learning-path-stage-one:" + env.OPENAI_API_KEY;
 }
 
-// Validates the shared parts of a request: goal, school, API key.
-export async function parseGoalRequest(request: Request) {
+// The combined route can call both models when the student has no first-stage token.
+export async function parseGoalRequest(request: Request, allowCombined = false) {
+  const fail = (payload: Record<string, unknown>, status: number) => ({ ok: false as const, response: NextResponse.json(payload, { status }) });
+  const user = await getCurrentPasswordUser();
+  if (!user) return fail({ error: "請先登入再產生 AI 學習路徑。" }, 401);
   const value = await request.json().catch(() => null);
   const body = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const goal = typeof body.goal === "string" ? body.goal.normalize("NFKC").trim() : "";
-  const fail = (payload: Record<string, unknown>, status: number) => ({ ok: false as const, response: NextResponse.json(payload, { status }) });
   if (goal.length < 2 || goal.length > 300) return fail({ error: "請用 2 到 300 字描述你想學會什麼。" }, 400);
   // "school" is the student's home school; both NCCU and NTHU are supported, NCCU when omitted.
   if (body.school !== undefined && body.school !== null && !parseSchool(body.school)) {
     return fail({ error: "本校只能是政大（NCCU）或清大（NTHU）。", code: "SCHOOL_NOT_SUPPORTED" }, 400);
   }
   const homeSchool = parseSchool(body.school) ?? DEFAULT_HOME_SCHOOL;
-  const includeOther = parseIncludeOther(body.includeOtherSchool);  if (!env.OPENAI_API_KEY) {
+  const includeOther = parseIncludeOther(body.includeOtherSchool);
+  if (!env.OPENAI_API_KEY) {
     return fail({ error: "AI 學習路徑尚未設定 OPENAI_API_KEY，請在 .dev.vars 或 Worker secret 加上金鑰。", code: "AI_NOT_CONFIGURED" }, 503);
   }
-  return { ok: true as const, body, goal, homeSchool, includeOther };
+  const cost = allowCombined && body.skillsToken === undefined ? 2 : 1;
+  const limited = await enforceRateLimit(env.DB, request, "ai", user.id, cost);
+  if (limited) return { ok: false as const, response: limited };
+  return { ok: true as const, body, goal, homeSchool, includeOther, userId: user.id };
 }
 
 // Stage one: goal + what the student has taken -> skills with levels, plus the questions worth asking.

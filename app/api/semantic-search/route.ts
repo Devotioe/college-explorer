@@ -18,9 +18,10 @@ function buildIndex() {
 }
 
 // Results depend only on the query, the filters and the course data bundled with this
-// build, so they are remembered for repeat searches. Bounded by the number of results kept.
+// build, so they are remembered for repeat searches. Bound both entries and result rows.
 const resultCache = new Map<string, ReturnType<typeof recommendCourses>>();
 const MAX_CACHED_RESULTS = 50_000;
+const MAX_CACHED_QUERIES = 500;
 let cachedResults = 0;
 
 function cachedRecommendations(key: string, compute: () => ReturnType<typeof recommendCourses>) {
@@ -31,10 +32,11 @@ function cachedRecommendations(key: string, compute: () => ReturnType<typeof rec
     return hit;
   }
   const results = compute();
+  if (!results.length) return results;
   resultCache.set(key, results);
   cachedResults += results.length;
   for (const [oldest, value] of resultCache) {
-    if (cachedResults <= MAX_CACHED_RESULTS || oldest === key) break;
+    if (cachedResults <= MAX_CACHED_RESULTS && resultCache.size <= MAX_CACHED_QUERIES) break;
     resultCache.delete(oldest);
     cachedResults -= value.length;
   }

@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getCurrentPasswordUser } from "../../../../lib/password-auth";
+import { protectOcrUpload } from "../../../../lib/api-request";
+import { enforceRateLimit } from "../../../../lib/request-rate-limit";
 import { hasExactNccuCourseTitle, matchNccuCourse } from "../../../../lib/nccu-course-match";
 import { normalizeTranscriptAcademicYear, normalizeTranscriptOcrGrade, normalizeTranscriptSummaryValue, resolveOcrTranscriptPeriod, resolveTranscriptYearHeader, transcriptRowsFromYearLine, type TranscriptSemesterSummary } from "../../../../lib/transcript-review";
 import { isTranscriptGradeDash, isTranscriptPageText, transcriptScanRotations } from "../../../../lib/transcript-scan-layout";
@@ -224,6 +226,23 @@ function extractOutputText(payload: unknown) {
   return null;
 }
 
+async function hasExpectedFileSignature(file: File) {
+  const bytes = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+  switch (file.type) {
+    case "application/pdf":
+      return new TextDecoder().decode(bytes).includes("%PDF-");
+    case "image/jpeg":
+      return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255;
+    case "image/png":
+      return [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => bytes[index] === byte);
+    case "image/webp":
+      return new TextDecoder().decode(bytes.subarray(0, 4)) === "RIFF" &&
+        new TextDecoder().decode(bytes.subarray(8, 12)) === "WEBP";
+    default:
+      return false;
+  }
+}
+
 async function ocrFileContent(file: File) {
   const dataUrl = `data:${file.type};base64,${arrayBufferToBase64(await file.arrayBuffer())}`;
   return file.type === "application/pdf"
@@ -244,6 +263,9 @@ async function requestOcr(content: Record<string, unknown>[], name: string, sche
     }),
   }).catch(() => null);
 
+  if (signal.aborted && signal.reason?.name === "TimeoutError") {
+    return { error: NextResponse.json({ error: "OCR 辨識逾時，請稍後再試。" }, { status: 504 }) };
+  }
   if (!openAiResponse?.ok) {
     if (openAiResponse?.status === 429) {
       const upstream = await openAiResponse.json().catch(() => null) as { error?: { code?: string } } | null;
@@ -272,8 +294,13 @@ export async function POST(request: Request) {
   if (!user) return NextResponse.json({ error: "請先登入後再辨識成績單" }, { status: 401 });
   if (!env.OPENAI_API_KEY) return NextResponse.json({ error: "OCR 尚未設定 OPENAI_API_KEY，無法辨識這份成績單。", code: "OCR_NOT_CONFIGURED" }, { status: 503 });
 
-  const form = await request.formData().catch(() => null);
+  const limited = await enforceRateLimit(env.DB, request, "ocr", user.id);
+  if (limited) return limited;
+  const checked = await protectOcrUpload(request);
+  if (checked instanceof Response) return checked;
+  const form = await checked.formData().catch(() => null);
   if (!form) return NextResponse.json({ error: "無法讀取上傳的資料" }, { status: 400 });
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(90_000)]);
 
   if (form.get("mode") === "layout") {
     const previews = form.getAll("preview").filter((file): file is File => file instanceof File
@@ -281,11 +308,14 @@ export async function POST(request: Request) {
     if (previews.length !== transcriptScanRotations.length || form.getAll("preview").length !== previews.length) {
       return NextResponse.json({ error: "無法讀取成績單的方向預覽" }, { status: 400 });
     }
+    if (!(await Promise.all(previews.map(hasExpectedFileSignature))).every(Boolean)) {
+      return NextResponse.json({ error: "無法讀取成績單的方向預覽" }, { status: 415 });
+    }
     const directions = await Promise.all(previews.map(async (preview, index) => [
       { type: "input_text", text: `順時針旋轉 ${transcriptScanRotations[index]} 度` }, await ocrFileContent(preview),
     ]));
     const response = await requestOcr([{ type: "input_text", text: layoutInstructions }, ...directions.flat()],
-      "nccu_transcript_layout", layoutSchema, request.signal);
+      "nccu_transcript_layout", layoutSchema, signal);
     if (response.error) return response.error;
     const layout = layoutResult.safeParse(response.value);
     return NextResponse.json({ layout: layout.success ? layout.data : null });
@@ -295,6 +325,7 @@ export async function POST(request: Request) {
   if (!(file instanceof File)) return NextResponse.json({ error: "請選擇成績單檔案" }, { status: 400 });
   if (!ALLOWED_TYPES.has(file.type)) return NextResponse.json({ error: "只支援 PDF、JPG、PNG 或 WebP" }, { status: 415 });
   if (file.size > MAX_FILE_BYTES) return NextResponse.json({ error: "檔案不可超過 10 MB" }, { status: 413 });
+  if (!await hasExpectedFileSignature(file)) return NextResponse.json({ error: "檔案內容與格式不符。" }, { status: 415 });
   const earliestYearInput = form.get("earliestYear");
   const earliestYear = typeof earliestYearInput === "string" ? normalizeTranscriptAcademicYear(earliestYearInput) : "";
   if (earliestYearInput && !earliestYear) return NextResponse.json({ error: "請輸入有效的最早學年度，例如 110。" }, { status: 400 });
@@ -307,7 +338,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "無法讀取成績單的列位置" }, { status: 400 });
     }
     const footer = form.get("footer");
-    if (footer !== null && (!(footer instanceof File) || footer.type !== "image/jpeg" || footer.size > MAX_FILE_BYTES)) {
+    if (footer !== null && (!(footer instanceof File) || footer.type !== "image/jpeg" || footer.size > MAX_FILE_BYTES || !await hasExpectedFileSignature(footer))) {
       return NextResponse.json({ error: "無法讀取成績單的學期統計影像" }, { status: 400 });
     }
     const footerContent = footer ? [
@@ -320,7 +351,7 @@ export async function POST(request: Request) {
         const expected = parsedSlots.data.filter((slot) => slot[semester]).map(({ line }) => transcriptGridCellId(line, semester));
         if (!expected.length) continue;
         const image = form.get(semester);
-        if (!(image instanceof File) || image.type !== "image/jpeg" || !image.size || image.size > MAX_FILE_BYTES) {
+        if (!(image instanceof File) || image.type !== "image/jpeg" || image.size > MAX_FILE_BYTES || !await hasExpectedFileSignature(image)) {
           return NextResponse.json({ error: "無法讀取學期成績的裁切影像" }, { status: 400 });
         }
         cellContent.push({ type: "input_text", text: `下一張只含這些成績格 id：${expected.join("、")}。` }, await ocrFileContent(image));
@@ -331,7 +362,7 @@ export async function POST(request: Request) {
         ...cellContent,
         ...footerContent,
       ], "nccu_transcript_isolated_cells",
-      schemaObject(footer ? { ...isolatedGridProperties, summaries: summarySchema } : isolatedGridProperties), request.signal);
+      schemaObject(footer ? { ...isolatedGridProperties, summaries: summarySchema } : isolatedGridProperties), signal);
       if (response.error) return response.error;
       const result = isolatedGridReading.safeParse(response.value);
       if (!result.success) return NextResponse.json({ error: "OCR 回傳的課程格式無法讀取" }, { status: 502 });
@@ -346,7 +377,7 @@ export async function POST(request: Request) {
       await ocrFileContent(file),
       { type: "input_text", text: `${gridInstructions}${titleFocus}\n列位置與已定位的上、下學期成績格（false 表示原格為空或橫線）${JSON.stringify(parsedSlots.data)}` },
       ...footerContent,
-    ], "nccu_transcript_numbered_rows", footer ? gridWithSummarySchema : gridSchema, request.signal);
+    ], "nccu_transcript_numbered_rows", footer ? gridWithSummarySchema : gridSchema, signal);
     if (response.error) return response.error;
     const result = gridReading.safeParse(response.value);
     if (!result.success) return NextResponse.json({ error: "OCR 回傳的課程格式無法讀取" }, { status: 502 });
@@ -356,7 +387,7 @@ export async function POST(request: Request) {
   if (mode === "intact") {
     const response = await requestOcr([
       await ocrFileContent(file), { type: "input_text", text: intactInstructions },
-    ], "nccu_transcript_year_rows", intactSchema, request.signal);
+    ], "nccu_transcript_year_rows", intactSchema, signal);
     if (response.error) return response.error;
     const result = intactReading.safeParse(response.value);
     if (!result.success) return NextResponse.json({ error: "OCR 回傳的課程格式無法讀取" }, { status: 502 });
@@ -374,7 +405,7 @@ export async function POST(request: Request) {
     : mode === "column" ? "這是一個課程區塊，只抄錄此區實際可見的課程。" : "";
   const response = await requestOcr([
     await ocrFileContent(file), { type: "input_text", text: `${ocrInstructions}\n${scanInstructions}` },
-  ], "nccu_transcript_courses", courseSchema, request.signal);
+  ], "nccu_transcript_courses", courseSchema, signal);
   if (response.error) return response.error;
   const result = ocrResult.safeParse(response.value);
   if (!result.success) return NextResponse.json({ error: "OCR 回傳的課程格式無法讀取" }, { status: 502 });

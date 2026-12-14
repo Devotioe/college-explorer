@@ -497,11 +497,6 @@ export default function Home() {
     setSelected(course);
     setCourseDetailsOpen(course);
   };
-  // Uploading and managing transcripts lives on the profile page; signed-out visitors log in first.
-  const openTranscriptFlow = () => {
-    if (account) window.location.assign(profileHref("transcripts"));
-    else setAuthPurpose("transcript");
-  };
 
   const resetFilters = () => updateDiscovery({ school: "ALL", level: "ALL", language: "ALL", query: "" });
   const logout = async () => {
@@ -566,8 +561,8 @@ export default function Home() {
             canEdit={(id) => courseById.has(id)} edit={(id) => setPlanCourse(courseById.get(id) ?? null)} remove={removePlanEntry} storageError={planStorageError} />
         </> : view === "map" ? <>
           {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
-          {accountReady && <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} signedIn={Boolean(account)} hasTranscript={Boolean(activeTranscript)}
-            openTranscript={openTranscriptFlow} openSignIn={() => setAuthPurpose("map")}
+          {accountReady && <AiLearningPath key={"ai-path-" + (account?.id ?? "guest")} accountId={account?.id} hasTranscript={Boolean(activeTranscript)}
+            openSignIn={() => setAuthPurpose("map")}
             openCourse={(id) => { const course = courseById.get(id); if (course) setCourseDetailsOpen(course); }} homeSchool={homeSchool} setHomeSchool={changeHomeSchool} />}
         </> : mapActive ? <>
           {catalogStatus && <p className="mt-4 text-sm text-muted-foreground" role="status">{catalogStatus}</p>}
