@@ -79,3 +79,24 @@ test("quota reservations are atomic across counters and reset in the next window
     sqlite.close();
   }
 });
+
+test("a missing rate-limit table explains that migrations must be applied", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const db = {
+      prepare(query) {
+        return { bind: (...values) => ({
+          all: async () => ({ results: sqlite.prepare(query).all(...values) }),
+          run: async () => sqlite.prepare(query).run(...values),
+        }) };
+      },
+    };
+    const response = await enforceRateLimit(db, new Request(origin + "/api/learning-path/ai"), "ai", "account-a", 1, now);
+    assert.equal(response.status, 503);
+    const body = await response.json();
+    assert.equal(body.code, "RATE_LIMIT_TABLE_MISSING");
+    assert.match(body.error, /db:migrate:local/);
+  } finally {
+    sqlite.close();
+  }
+});

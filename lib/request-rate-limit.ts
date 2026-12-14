@@ -65,8 +65,13 @@ export async function enforceRateLimit(
       )`).bind(seconds).run().catch(() => {});
     }
     return null;
-  } catch {
+  } catch (error) {
     // Do not send a paid request or run password hashing when the limit cannot be checked.
-    return Response.json({ error: "服務暫時無法使用，請稍後再試。" }, { status: 503 });
+    const message = error instanceof Error ? error.message + " " + String((error as { cause?: unknown }).cause ?? "") : String(error);
+    console.error("Rate limit check failed", action, message.slice(0, 300));
+    if (/no such table/i.test(message)) {
+      return Response.json({ error: "資料庫尚未套用最新的 migration（request_rate_limits），請執行 npm run db:migrate:local 後再試。", code: "RATE_LIMIT_TABLE_MISSING" }, { status: 503 });
+    }
+    return Response.json({ error: "服務暫時無法使用，請稍後再試。", code: "RATE_LIMIT_UNAVAILABLE" }, { status: 503 });
   }
 }
