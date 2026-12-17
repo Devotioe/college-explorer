@@ -2,11 +2,11 @@ import { NextResponse } from "next/server";
 import {
   DEFAULT_CREDIT_CAP, MAX_ALTERNATIVES, collectCandidates, courseSelectionInstructions, courseSelectionSchema, inferOfferingTerm,
   nextAcademicTerm, parsePlanTerm, planTerms, prerequisiteTitles, scheduleLearningPath,
-  applyAnswers, describeCurrentPath, extendLearningPath, extendSelectionInstructions, mergeSkills, schoolSelectionInstructions, titleKey, validateCourseSelection,
+  applyAnswers, describeCurrentPath, extendLearningPath, extendSelectionInstructions, mergeSkills, schoolSelectionInstructions, titleKey, validateCourseSelection, validateCourseSelectionComment,
   type CurrentPath, type PathAlternative, type PathCourse, type PathMode, type PathSkill,
 } from "../../../../lib/ai-learning-path";
 import {
-  buildBanList, buildTextStats, clusterSimilarCourses, courseGoalText, dropBannedCourses, mergePresetAlternatives, planCandidateSlots, type GroupCourse, type TextStats,
+  buildBanList, buildTextStats, clusterSimilarCourses, courseGoalText, dropBannedCourses, mergePresetAlternatives, parseCourseTitle, planCandidateSlots, type GroupCourse, type TextStats,
 } from "../../../../lib/ai-learning-path-groups";
 import { reconcileLayout } from "../../../../lib/ai-learning-path-layout";
 import { inSchoolScope, schoolNames, otherSchool, schoolScope, schoolWeight, parseSchool, type School } from "../../../../lib/home-school";
@@ -148,7 +148,7 @@ export async function POST(request: Request) {
     const presets = new Map(slots.filter(({ alternatives }) => alternatives.length).map(({ id, alternatives }) => [id, alternatives]));
     const primaryIds = new Set(slots.map(({ id }) => id));
     const alternativePool = new Set([...primaryIds, ...slots.flatMap(({ alternatives }) => alternatives)]);
-    const modelSelection = validateCourseSelection(await requestStructured("select", courseSelectionInstructions + (includeOther ? "\n" + schoolSelectionInstructions(homeName, otherName) : "") + (current ? "\n" + extendSelectionInstructions : ""), [
+    const rawSelection = await requestStructured("select", courseSelectionInstructions + (includeOther ? "\n" + schoolSelectionInstructions(homeName, otherName) : "") + (current ? "\n" + extendSelectionInstructions : ""), [
       ...(current ? [describeCurrentPath(current, titleOf), "這次要在既有路徑上新增的要求："] : []),
       "學習目標：" + goal,
       ...(includeOther ? ["本校：" + homeName + "；可選外校：" + otherName] : []),
@@ -157,7 +157,9 @@ export async function POST(request: Request) {
       ...(takenText ? [takenText] : []),
       "候選課程（每行一門 JSON）：",
       candidateText,
-    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage), primaryIds, allSkills, alternativePool, fixedIds);
+    ].join("\n"), "learning_path_courses", courseSelectionSchema, signal, usage);
+    const comment = validateCourseSelectionComment(rawSelection);
+    const modelSelection = validateCourseSelection(rawSelection, primaryIds, allSkills, alternativePool, fixedIds);
     if (!modelSelection.length) return NextResponse.json({ error: "AI 沒有挑出可用的課程，請換個說法再試。", skills }, { status: 422 });
     // Safety net: nothing banned or taken may stay, even if the model sneaks it in.
     const remaining = dropBannedCourses(mergePresetAlternatives(modelSelection, presets, MAX_ALTERNATIVES), new Set([...bannedIds, ...takenCourseIds]));
@@ -165,8 +167,17 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: current ? "這次要加的內容，相關課程都已在路徑中或你已經修過了。" : "這條路徑需要的主要課程你都已經修過了。", code: "ALREADY_SATISFIED", skills, skipped }, { status: 422 });
     }
 
-    // Official prerequisites from the syllabus also order the selected courses.
+    // Official prerequisites from the syllabus and numbered series ((一)->(二)->(三)) order the selected courses.
     const selectedByTitle = new Map([...fixedIds, ...remaining.map(({ courseId }) => courseId)].map((courseId) => [titleKey(courses.get(courseId)?.titleZh ?? ""), courseId]));
+    const seriesByBase = new Map<string, { id: string; level: number }[]>();
+    for (const id of [...fixedIds, ...remaining.map(({ courseId }) => courseId)]) {
+      const course = courses.get(id);
+      if (!course) continue;
+      const parsedTitle = parseCourseTitle(course.titleZh);
+      if (parsedTitle.level === null || parsedTitle.base.length < 2) continue;
+      const key = `${course.school}:${parsedTitle.base}:${parsedTitle.lab}:${parsedTitle.tier}`;
+      seriesByBase.set(key, [...(seriesByBase.get(key) ?? []), { id, level: parsedTitle.level }]);
+    }
     const describeCourse = (course: CatalogCourse, extra: Set<string>) => {
       const notes: string[] = [];
       const dependsOn = extra;
@@ -175,6 +186,12 @@ export async function POST(request: Request) {
         const selected = selectedByTitle.get(key);
         if (selected && selected !== course.id) dependsOn.add(selected);
         else if (!taken.titles.has(key)) notes.push("官方先修：" + title + "（未排入路徑，請自行確認）");
+      }
+      const parsedTitle = parseCourseTitle(course.titleZh);
+      if (parsedTitle.level !== null && parsedTitle.base.length >= 2) {
+        const key = `${course.school}:${parsedTitle.base}:${parsedTitle.lab}:${parsedTitle.tier}`;
+        const earlier = (seriesByBase.get(key) ?? []).filter((entry) => entry.id !== course.id && entry.level < parsedTitle.level!).sort((a, b) => b.level - a.level);
+        if (earlier.length) dependsOn.add(earlier[0].id);
       }
       const term = inferOfferingTerm(course.offeredTerms);
       // NTHU only has one semester of offering data (115-1), so its courses count as "either" and the card says so.
@@ -196,6 +213,7 @@ export async function POST(request: Request) {
     });
 
     const common = {
+      ...(comment ? { comment } : {}),
       candidateCount: candidates.length,
       grouping: {
         slots: slots.length, preGrouped: slots.reduce((sum, { alternatives }) => sum + alternatives.length, 0), hinted: hints.size,

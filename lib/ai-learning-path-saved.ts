@@ -22,7 +22,7 @@ const isRecord = (value: unknown): value is Json => Boolean(value) && typeof val
 const isStringList = (value: unknown, max: number): value is string[] =>
   Array.isArray(value) && value.length <= max && value.every((item) => typeof item === "string" && item.length <= 120);
 
-const savedKeys = ["goal", "school", "startTerm", "semesters", "creditCap", "skills", "courses", "candidateCount", "transcript", "skipped", "answers", "manualLayout", "swaps", "homeSchool", "includeOtherSchool"] as const;
+const savedKeys = ["goal", "school", "startTerm", "semesters", "creditCap", "skills", "courses", "comment", "candidateCount", "transcript", "skipped", "answers", "manualLayout", "swaps", "homeSchool", "includeOtherSchool"] as const;
 
 export type SavedPathData = {
   goal: string; semesters: number; creditCap: number; courseCount: number;
