@@ -72,6 +72,7 @@ export const skillPlanSchema = schemaObject({
 });
 
 export const courseSelectionSchema = schemaObject({
+  comment: { type: "string" },
   courses: { type: "array", items: schemaObject({
     course_id: { type: "string" },
     skill: { type: "string" },
@@ -140,6 +141,8 @@ export const courseSelectionInstructions = [
   "courses 陣列請依建議修讀的先後順序排列（基礎在前、進階與整合在後）。",
   "order_reason 用繁體中文一句話說明這門課在整條路徑的先後順序中為什麼放在這個位置，著重先後與依賴關係，例如「需先具備程式設計基礎」「為後續資料庫與專案實作打底」「整合前面所學做出完整作品」。不要寫具體的學期或學年，因為實際學期由系統另外排定；也不要重複 reason 的內容。",
   "depends_on 只填同樣被你挑選、而且在內容上必須先修完才能修這門課的課程 id（例如先學程式設計基礎才能修物件導向）。不要把所有課程串成一條建議順序，大多數課應留空陣列。沒有就留空陣列。",
+  "若課程屬於系列課程或有官方先修順序（例如（一）（二）（三）、I / II / III、上／下、初級／中級／高級），且學生尚未修過前面階段，必須把前面的（一）（二）也一起選入並用 depends_on 串接先後順序，絕不可跳過（一）（二）直接排（三）。",
+  "comment 用繁體中文 2 到 4 句給學生最誠實的整體評語：坦白說明這組課程能幫他達到什麼程度、有哪些目標是校內課程涵蓋不到或學期／學分內還不夠的（例如沒有日文基礎卻想申請日本大學，即使排了校內日文課，也要老實提醒校內課程通常只夠基礎到中階，距離留學或專業門檻還需要自己到網路自學、補資源或考檢定），不要只講好聽話。",
   "priority 1 為核心、2 為重要、3 為延伸。reason 使用繁體中文。",
   "依指定 JSON schema 回傳。",
 ].join("\n");
@@ -323,6 +326,10 @@ export function applyAnswers(skills: readonly PathSkill[], questions: readonly S
     }),
     applied,
   };
+}
+
+export function validateCourseSelectionComment(value: unknown) {
+  return value && typeof value === "object" ? clean((value as Record<string, unknown>).comment, 500) : "";
 }
 
 // candidateIds are the courses the model may put in the path; alternativeIds (default: the same set)

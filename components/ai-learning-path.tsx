@@ -6,7 +6,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { GripVertical, Loader2, RotateCcw, Sparkles, TriangleAlert } from "lucide-react";
+import { GripVertical, Loader2, RotateCcw, Sparkles, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
   DEFAULT_CREDIT_CAP, parsePlanTerm, planTerms, scheduleLearningPath, termKindLabels, type PathAlternative, type PathCourse, type PathMode, type PathSkill, type SkillAnswers, type SkillQuestion,
@@ -28,6 +28,7 @@ type AiPathResult = {
   creditCap: number;
   skills: PathSkill[];
   courses: PathCourse[];
+  comment?: string;
   candidateCount: number;
   // The school settings the path was generated with (paths saved before they existed have neither: NCCU only).
   homeSchool?: School;
@@ -139,6 +140,7 @@ export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignI
   const [loading, setLoading] = useState<"" | "analyzing" | "planning">("");
   // Step one is done and the AI has questions: the dialog shows them until the student answers or skips.
   const [pending, setPending] = useState<(StageOneReply & { ctx: RunContext }) | null>(null);
+  const [modePrompt, setModePrompt] = useState<string | null>(null);
   const [decision, setDecision] = useState<Decision | null>(null);
   const [lastRun, setLastRun] = useState<RunContext | null>(null);
   const [answers, setAnswers] = useState<SkillAnswers>({});
@@ -296,6 +298,21 @@ export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignI
     setManualLayout(null);
     setSwaps([]);
   };
+  const clearPathState = () => {
+    discardManual();
+    setResult(null);
+    setSaved(null);
+    setSaveName("");
+    setSaveMessage("");
+    setDecision(null);
+    setLastRun(null);
+    setError("");
+    try { if (storageKey) localStorage.removeItem(storageKey); } catch { /* storage is optional */ }
+  };
+  const clearPath = () => {
+    if ((saveState === "unsaved" || saveState === "dirty") && !window.confirm("目前的學習路徑有尚未儲存的內容，確定要清空嗎？")) return;
+    clearPathState();
+  };
   const changeSemesters = (value: number) => {
     if (value === semesters || !confirmDiscard()) return;
     discardManual();
@@ -380,8 +397,23 @@ export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignI
     event.preventDefault();
     if (!signedIn) { openSignIn(); return; }
     if (loading || goal.trim().length < 2) return;
+    if (result && layout) {
+      setModePrompt(goal.trim());
+      return;
+    }
+    return run({ prompt: goal.trim(), base: null, semesters, creditCap, homeSchool, includeOther });
+  };
+  const chooseGenerateMode = (mode: PathMode) => {
+    if (!modePrompt || loading) return;
+    const prompt = modePrompt;
+    setModePrompt(null);
+    if (mode === "replace") {
+      clearPathState();
+      void run({ prompt, base: null, semesters, creditCap, homeSchool, includeOther, forced: "replace" });
+      return;
+    }
     const base = result && layout ? { result, manualLayout, swaps, saved, layout } : null;
-    return run({ prompt: goal.trim(), base, semesters, creditCap, homeSchool, includeOther });
+    void run({ prompt, base, semesters, creditCap, homeSchool, includeOther, forced: "extend" });
   };
   // The other mode, on the same starting path and request.
   const redo = (forced: PathMode) => {
@@ -461,6 +493,7 @@ export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignI
         {saveState === "unsaved" && <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "儲存中…" : "儲存"}</Button>}
         {saveState === "dirty" && <Button type="button" size="sm" disabled={saving} onClick={() => savePath(false)}>{saving ? "更新中…" : "更新"}</Button>}
         {(saveState === "dirty" || saveState === "saved") && <Button type="button" size="sm" variant="outline" disabled={saving} onClick={() => savePath(true)}>另存新路徑</Button>}
+        <Button type="button" size="sm" variant="outline" disabled={Boolean(loading) || saving} onClick={clearPath}><Trash2 size={14} /> 清空路徑</Button>
       </div>}
       {saveMessage && <p className="text-[var(--subtle-text)]" role="status">{saveMessage}</p>}
     </div>
@@ -502,11 +535,24 @@ export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignI
           {!signedIn ? "登入後產生路徑" : loading === "analyzing" ? "分析目標中…" : loading ? "規劃中…" : result ? "產生" : "產生路徑"}
         </button>
       </div>
-      {result && <p className="text-sm text-[var(--subtle-text)]" data-generate-hint>畫面上已有一條路徑：AI 會讀目前的路徑和你輸入的內容，判斷是在它上面加課，還是換成全新的目標。</p>}
+      {result && <p className="text-sm text-[var(--subtle-text)]" data-generate-hint>畫面上已有一條路徑：按「產生」時可選擇清空重排，或在現有路徑上延伸加課。</p>}
       {signedIn && !hasTranscript && <p className="text-sm">還沒有匯入成績，推薦不會排除已修過的課。<a className="font-bold underline" href={profileHref("transcripts")}>到個人檔案匯入成績</a></p>}
     </form>
     {error && <p className="mt-3 font-bold text-[#d65f43]" role="alert">{error}</p>}
     {loading && <p className="mt-3" role="status">{loading === "analyzing" ? "正在拆解目標、判斷你的程度…" : "正在檢索課程並排課，大約需要十幾秒。"}</p>}
+    <Dialog open={Boolean(modePrompt)} onOpenChange={(open) => { if (!open) setModePrompt(null); }}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>畫面上已有一條學習路徑</DialogTitle>
+          <DialogDescription>請問要清空目前的路徑重新規劃，還是在現有路徑上延伸加課？（已儲存到帳號的路徑不會被刪除。）</DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2 sm:justify-end">
+          <Button type="button" variant="outline" onClick={() => setModePrompt(null)}>取消</Button>
+          <Button type="button" variant="outline" onClick={() => chooseGenerateMode("extend")}>在現有路徑延伸</Button>
+          <Button type="button" onClick={() => chooseGenerateMode("replace")}>清空並產生新路徑</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog open={Boolean(pending)} onOpenChange={(open) => { if (!open) setPending(null); }}>
       {pending && <QuestionDialog reply={pending} answers={answers} setAnswers={setAnswers} onSubmit={(given) => build(pending, given)} />}
     </Dialog>
@@ -534,6 +580,10 @@ export function AiLearningPath({ accountId, hasTranscript, openCourse, openSignI
         {result.transcript.excludedCourses > 0 && "・已排除 " + result.transcript.excludedCourses + " 門修過的課"}。調整學期數或學分上限會直接重排，不會重新呼叫 AI。</p>
       {(result.skipped ?? result.satisfiedGroups ?? []).length > 0 && <p className="text-sm" data-skipped>
         因為你已經修過相同或相近的課而略過：{(result.skipped ?? result.satisfiedGroups ?? []).map(({ title, takenTitles }) => title + "（已修 " + takenTitles.join("、") + "）").join("；")}。</p>}
+      {result.comment && <div className="mt-3 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3.5 text-sm" data-ai-comment>
+        <p className="font-extrabold">AI 誠實評語</p>
+        <p className="mt-1 leading-relaxed text-[var(--subtle-text)]">{result.comment}</p>
+      </div>}
       <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
         <span className="text-[var(--subtle-text)]">用課程左邊的把手拖曳，可調整學期內順序、換學期，或移進移出延伸選修；鍵盤可按空白鍵拿起、方向鍵移動。</span>
         {manualLayout && <button type="button" onClick={discardManual}
